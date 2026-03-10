@@ -1,3 +1,5 @@
+name: mangabot-bot
+
 services:
   mangabot:
     build:
