@@ -43,7 +43,7 @@ With Docker Compose:
 
 ```bash
 mkdir -p data
-docker compose up --build -d
+docker compose up -d
 ```
 
 Stop it with:
@@ -54,7 +54,7 @@ docker compose down
 
 Notes:
 
-- [`compose.yaml`](/Users/lj/PycharmProjects/mangabot/compose.yaml) builds the local image, loads `.env`, mounts `mangas.yaml` read-only at `/config/mangas.yaml`, and persists bot state in `./data`.
+- [`compose.yaml`](/Users/lj/PycharmProjects/mangabot/compose.yaml) uses the published image `kryptikker/mangabot:latest`, loads `.env`, mounts `mangas.yaml` read-only at `/config/mangas.yaml`, and persists bot state in `./data`.
 - The bot state file is written into `./data/.mangabot-state.json` on the host so container restarts do not lose the last seen chapter.
 - If you change the forum channel ID or token, update `.env` and restart the container.
 

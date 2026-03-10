@@ -2,9 +2,7 @@ name: mangabot-bot
 
 services:
   mangabot:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: kryptikker/mangabot:latest
     env_file:
       - .env
     environment:
