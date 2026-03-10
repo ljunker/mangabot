@@ -71,6 +71,18 @@ docker run --rm \
   mangabot
 ```
 
+### Publish to Docker Hub with GitHub Actions
+
+The repository includes a GitHub Actions workflow at [`docker-publish.yml`](/Users/lj/PycharmProjects/mangabot/.github/workflows/docker-publish.yml) that builds and pushes the image to Docker Hub on pushes to `main`, version tags like `v1.2.3`, or manual runs.
+
+Configure these repository settings in GitHub before using it:
+
+- Repository variable `DOCKERHUB_REPOSITORY`, for example `ljunker/mangabot`
+- Repository secret `DOCKERHUB_USERNAME`
+- Repository secret `DOCKERHUB_TOKEN`
+
+The workflow publishes multi-architecture images for `linux/amd64` and `linux/arm64`. On the default branch it pushes `latest` and a commit SHA tag; on version tags it also pushes the Git tag and semver tags.
+
 ## Behavior
 
 - On first startup, the bot records the latest visible chapter for each series and does not announce it. This avoids posting a backlog.
