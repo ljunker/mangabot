@@ -64,6 +64,60 @@ Before the web UI works, configure your Discord application:
 2. Open the control panel and use the built-in invite links to add the bot to every server you want to manage.
 3. Make sure your Discord user has server ownership, `Administrator`, or `Manage Server` permission on those servers.
 
+## Reverse Proxy
+
+If you want to expose the web UI through Nginx, keep Mangabot bound only to localhost and let Nginx handle TLS and authentication.
+
+For Docker Compose, publish the port only on loopback:
+
+```yaml
+ports:
+  - "127.0.0.1:8080:8080"
+```
+
+Example Nginx config with Basic Auth:
+
+```nginx
+server {
+    listen 8443 ssl;
+    listen [::]:8443 ssl;
+    server_name mangabot.your.server.de;
+
+    ssl_certificate /etc/letsencrypt/live/your.server.de/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/your.server.de/privkey.pem;
+
+    auth_basic "Mangabot";
+    auth_basic_user_file /etc/nginx/.htpasswd-mangabot;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+}
+```
+
+Create the password file, test Nginx, and reload it:
+
+```bash
+sudo apt install apache2-utils
+sudo htpasswd -c /etc/nginx/.htpasswd-mangabot your-user
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+When using a reverse proxy, `DISCORD_OAUTH_REDIRECT_URI` must point to the external callback URL, for example:
+
+```env
+DISCORD_OAUTH_REDIRECT_URI=https://mangabot.your.server.de:8443/oauth/callback
+```
+
+Add that same URL to the Discord developer portal as an allowed OAuth2 redirect URI.
+
 ## Docker
 
 The image uses a multi-stage build: a builder stage creates a wheel, and a small Alpine runtime stage installs only that wheel. The same container runs both the Discord bot and the web control panel.
