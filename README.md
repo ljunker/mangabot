@@ -58,17 +58,17 @@ Notes:
 - The bot state file is written into `./data/.mangabot-state.json` on the host so container restarts do not lose the last seen chapter.
 - If you change the forum channel ID or token, update `.env` and restart the container.
 
-If you want to run it without Compose, you can still build and run the image manually:
+If you want to run it without Compose, you can pull and run the published image manually:
 
 ```bash
-docker build -t mangabot .
+docker pull kryptikker/mangabot:latest
 docker run --rm \
   --env-file .env \
   -e MANGA_CONFIG_PATH=/config/mangas.yaml \
   -e STATE_PATH=/data/.mangabot-state.json \
   -v "$(pwd)/mangas.yaml:/config/mangas.yaml:ro" \
   -v "$(pwd)/data:/data" \
-  mangabot
+  kryptikker/mangabot:latest
 ```
 
 ### Publish to Docker Hub with GitHub Actions
