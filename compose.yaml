@@ -1,0 +1,14 @@
+services:
+  mangabot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      MANGA_CONFIG_PATH: /config/mangas.yaml
+      STATE_PATH: /data/.mangabot-state.json
+    volumes:
+      - ./mangas.yaml:/config/mangas.yaml:ro
+      - ./data:/data
+    restart: unless-stopped

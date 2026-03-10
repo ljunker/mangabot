@@ -1,0 +1,11 @@
+.env
+.env.fish
+.idea
+.venv
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.mangabot-state.json
+dist
+build

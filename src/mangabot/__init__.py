@@ -1,0 +1,1 @@
+"""Mangabot package."""
