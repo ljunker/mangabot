@@ -3,12 +3,13 @@ name: mangabot-bot
 services:
   mangabot:
     image: kryptikker/mangabot:latest
+    ports:
+      - "8080:8080"
     env_file:
       - .env
     environment:
-      MANGA_CONFIG_PATH: /config/mangas.yaml
+      DATABASE_PATH: /data/mangabot.db
       STATE_PATH: /data/.mangabot-state.json
     volumes:
-      - ./mangas.yaml:/config/mangas.yaml:ro
       - ./data:/data
     restart: unless-stopped

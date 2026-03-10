@@ -1,0 +1,888 @@
+from __future__ import annotations
+
+import hashlib
+import hmac
+import html
+import secrets
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from http import HTTPStatus
+from urllib.parse import quote, urlencode
+
+from aiohttp import ClientResponseError, ClientSession, web
+
+from .config import GuildConfig, WebSettings
+from .database import ConfigStore
+
+COOKIE_NAME = "mangabot_session"
+DISCORD_API_BASE = "https://discord.com/api/v10"
+DISCORD_ADMINISTRATOR = 0x8
+DISCORD_MANAGE_GUILD = 0x20
+BOT_REQUIRED_PERMISSIONS = 309237713920
+
+
+@dataclass(slots=True)
+class SessionData:
+    session_id: str
+    user_id: str
+    username: str
+    avatar_url: str | None
+    access_token: str
+    expires_at: float
+    csrf_token: str
+
+
+@dataclass(slots=True)
+class CachedGuilds:
+    guilds: list[dict[str, object]]
+    expires_at: float
+
+
+class SessionStore:
+    def __init__(self, secret: str) -> None:
+        self._secret = secret.encode("utf-8")
+        self._sessions: dict[str, SessionData] = {}
+        self._oauth_states: dict[str, float] = {}
+
+    def create_oauth_state(self) -> str:
+        state = secrets.token_urlsafe(24)
+        self._oauth_states[state] = time.time() + 600
+        self._prune()
+        return state
+
+    def consume_oauth_state(self, state: str) -> bool:
+        expires_at = self._oauth_states.pop(state, None)
+        return expires_at is not None and expires_at > time.time()
+
+    def create_session(
+        self,
+        *,
+        user_id: str,
+        username: str,
+        avatar_url: str | None,
+        access_token: str,
+        expires_in: int,
+    ) -> str:
+        session_id = secrets.token_urlsafe(32)
+        self._sessions[session_id] = SessionData(
+            session_id=session_id,
+            user_id=user_id,
+            username=username,
+            avatar_url=avatar_url,
+            access_token=access_token,
+            expires_at=time.time() + max(expires_in - 30, 60),
+            csrf_token=secrets.token_urlsafe(24),
+        )
+        self._prune()
+        return self._encode_cookie(session_id)
+
+    def load_session(self, cookie_value: str | None) -> SessionData | None:
+        session_id = self._decode_cookie(cookie_value)
+        if session_id is None:
+            return None
+
+        session = self._sessions.get(session_id)
+        if session is None or session.expires_at <= time.time():
+            self._sessions.pop(session_id, None)
+            return None
+        return session
+
+    def destroy_session(self, cookie_value: str | None) -> None:
+        session_id = self._decode_cookie(cookie_value)
+        if session_id is not None:
+            self._sessions.pop(session_id, None)
+
+    def _encode_cookie(self, session_id: str) -> str:
+        signature = hmac.new(self._secret, session_id.encode("utf-8"), hashlib.sha256).hexdigest()
+        return f"{session_id}.{signature}"
+
+    def _decode_cookie(self, cookie_value: str | None) -> str | None:
+        if not cookie_value or "." not in cookie_value:
+            return None
+
+        session_id, signature = cookie_value.rsplit(".", 1)
+        expected_signature = hmac.new(
+            self._secret, session_id.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        if not hmac.compare_digest(signature, expected_signature):
+            return None
+        return session_id
+
+    def _prune(self) -> None:
+        now = time.time()
+        self._sessions = {
+            session_id: session
+            for session_id, session in self._sessions.items()
+            if session.expires_at > now
+        }
+        self._oauth_states = {
+            state: expires_at
+            for state, expires_at in self._oauth_states.items()
+            if expires_at > now
+        }
+
+
+class WebInterface:
+    def __init__(
+        self,
+        settings: WebSettings,
+        config_store: ConfigStore,
+        http_session: ClientSession,
+        *,
+        get_bot_guild_ids: Callable[[], set[int]],
+        validate_forum_channel: Callable[[int, int], Awaitable[None]],
+        send_test_announcement: Callable[[int], Awaitable[None]],
+    ) -> None:
+        self._settings = settings
+        self._config_store = config_store
+        self._http_session = http_session
+        self._get_bot_guild_ids = get_bot_guild_ids
+        self._validate_forum_channel = validate_forum_channel
+        self._send_test_announcement = send_test_announcement
+        self._sessions = SessionStore(settings.session_secret)
+        self._guild_cache: dict[str, CachedGuilds] = {}
+        self._runner: web.AppRunner | None = None
+        self._site: web.TCPSite | None = None
+
+    async def start(self) -> None:
+        app = web.Application()
+        app.add_routes(
+            [
+                web.get("/", self._handle_index),
+                web.get("/login", self._handle_login),
+                web.get("/oauth/callback", self._handle_oauth_callback),
+                web.post("/logout", self._handle_logout),
+                web.post("/guilds/{guild_id}/settings", self._handle_update_settings),
+                web.post("/guilds/{guild_id}/test", self._handle_send_test),
+                web.post("/guilds/{guild_id}/mangas", self._handle_add_manga),
+                web.post("/guilds/{guild_id}/mangas/{short_name}/delete", self._handle_delete_manga),
+            ]
+        )
+        self._runner = web.AppRunner(app)
+        await self._runner.setup()
+        self._site = web.TCPSite(self._runner, self._settings.host, self._settings.port)
+        await self._site.start()
+
+    async def close(self) -> None:
+        if self._runner is not None:
+            await self._runner.cleanup()
+            self._runner = None
+            self._site = None
+
+    async def _handle_index(self, request: web.Request) -> web.Response:
+        session = self._sessions.load_session(request.cookies.get(COOKIE_NAME))
+        message = request.query.get("message", "").strip()
+        level = request.query.get("level", "info").strip()
+        if session is None:
+            return self._html_response(
+                self._render_logged_out_page(message=message, level=level),
+            )
+
+        try:
+            guilds = await self._fetch_user_guilds(session)
+        except ClientResponseError as exc:
+            if exc.status == HTTPStatus.UNAUTHORIZED:
+                return self._logout_redirect(
+                    request,
+                    "Your Discord session expired. Please sign in again.",
+                    level="error",
+                )
+            if exc.status == HTTPStatus.TOO_MANY_REQUESTS:
+                return self._html_response(
+                    self._render_page(
+                        title="Mangabot Control Panel",
+                        body="""
+                        <section class="panel">
+                          <h1>Mangabot Control Panel</h1>
+                          <p>Discord is rate limiting guild lookups right now. Wait a few seconds and reload.</p>
+                        </section>
+                        """,
+                        message=message or "Discord rate limit hit while loading your servers.",
+                        level="warning",
+                    )
+                )
+            raise
+
+        manageable_guilds = [
+            guild
+            for guild in guilds
+            if self._can_manage_guild(guild)
+        ]
+        configs = {
+            config.guild_id: config
+            for config in self._config_store.list_guild_configs()
+            if config.guild_id is not None
+        }
+        bot_guild_ids = self._get_bot_guild_ids()
+        return self._html_response(
+            self._render_dashboard_page(
+                session=session,
+                manageable_guilds=manageable_guilds,
+                configs=configs,
+                bot_guild_ids=bot_guild_ids,
+                message=message,
+                level=level,
+            )
+        )
+
+    async def _handle_login(self, request: web.Request) -> web.StreamResponse:
+        state = self._sessions.create_oauth_state()
+        params = urlencode(
+            {
+                "client_id": self._settings.discord_client_id,
+                "response_type": "code",
+                "redirect_uri": self._settings.discord_oauth_redirect_uri,
+                "scope": "identify guilds",
+                "state": state,
+            }
+        )
+        raise web.HTTPFound(f"https://discord.com/oauth2/authorize?{params}")
+
+    async def _handle_oauth_callback(self, request: web.Request) -> web.StreamResponse:
+        error = request.query.get("error")
+        if error:
+            raise web.HTTPFound(self._message_url(f"Discord login failed: {error}", level="error"))
+
+        state = request.query.get("state", "")
+        code = request.query.get("code", "")
+        if not state or not code or not self._sessions.consume_oauth_state(state):
+            raise web.HTTPFound(self._message_url("Invalid OAuth callback state.", level="error"))
+
+        token_payload = await self._exchange_code(code)
+        user_payload = await self._fetch_current_user(token_payload["access_token"])
+        cookie_value = self._sessions.create_session(
+            user_id=str(user_payload["id"]),
+            username=str(user_payload["username"]),
+            avatar_url=self._avatar_url(user_payload),
+            access_token=str(token_payload["access_token"]),
+            expires_in=int(token_payload.get("expires_in", 3600)),
+        )
+        session = self._sessions.load_session(cookie_value)
+        if session is not None:
+            try:
+                guilds = await self._fetch_user_guilds(session, allow_stale=False)
+                self._store_guild_cache(session.session_id, guilds)
+            except ClientResponseError as exc:
+                if exc.status != HTTPStatus.TOO_MANY_REQUESTS:
+                    raise
+
+        response = web.HTTPFound(self._message_url("Signed in with Discord.", level="success"))
+        response.set_cookie(
+            COOKIE_NAME,
+            cookie_value,
+            httponly=True,
+            samesite="Lax",
+            max_age=3600,
+        )
+        raise response
+
+    async def _handle_logout(self, request: web.Request) -> web.StreamResponse:
+        return self._logout_redirect(request, "Signed out.", level="success")
+
+    async def _handle_update_settings(self, request: web.Request) -> web.StreamResponse:
+        session, guild_id = await self._require_guild_access(request)
+        form = await request.post()
+        self._require_csrf(session, form.get("csrf_token"))
+
+        try:
+            forum_channel_id = self._parse_positive_int(form.get("forum_channel_id"), "forum_channel_id")
+            bot_guild_ids = self._get_bot_guild_ids()
+            if guild_id in bot_guild_ids:
+                await self._validate_forum_channel(guild_id, forum_channel_id)
+
+            self._config_store.upsert_guild_config(guild_id, forum_channel_id)
+            message = "Guild settings saved."
+            if guild_id not in bot_guild_ids:
+                message += " Invite the bot to this server before announcements will work."
+            raise web.HTTPFound(self._message_url(message, level="success"))
+        except web.HTTPException:
+            raise
+        except Exception as exc:
+            raise web.HTTPFound(self._message_url(str(exc), level="error")) from exc
+
+    async def _handle_add_manga(self, request: web.Request) -> web.StreamResponse:
+        session, guild_id = await self._require_guild_access(request)
+        form = await request.post()
+        self._require_csrf(session, form.get("csrf_token"))
+
+        short_name = str(form.get("short_name", "")).strip()
+        url = str(form.get("url", "")).strip()
+        try:
+            self._config_store.add_manga(guild_id, short_name, url)
+            raise web.HTTPFound(self._message_url(f"Saved manga '{short_name}'.", level="success"))
+        except web.HTTPException:
+            raise
+        except Exception as exc:
+            raise web.HTTPFound(self._message_url(str(exc), level="error")) from exc
+
+    async def _handle_send_test(self, request: web.Request) -> web.StreamResponse:
+        session, guild_id = await self._require_guild_access(request)
+        form = await request.post()
+        self._require_csrf(session, form.get("csrf_token"))
+
+        try:
+            await self._send_test_announcement(guild_id)
+            raise web.HTTPFound(
+                self._message_url("Test announcement sent.", level="success")
+            )
+        except web.HTTPException:
+            raise
+        except Exception as exc:
+            raise web.HTTPFound(self._message_url(str(exc), level="error")) from exc
+
+    async def _handle_delete_manga(self, request: web.Request) -> web.StreamResponse:
+        session, guild_id = await self._require_guild_access(request)
+        form = await request.post()
+        self._require_csrf(session, form.get("csrf_token"))
+
+        short_name = request.match_info["short_name"]
+        try:
+            self._config_store.remove_manga(guild_id, short_name)
+            raise web.HTTPFound(self._message_url(f"Removed manga '{short_name}'.", level="success"))
+        except web.HTTPException:
+            raise
+        except Exception as exc:
+            raise web.HTTPFound(self._message_url(str(exc), level="error")) from exc
+
+    async def _require_guild_access(self, request: web.Request) -> tuple[SessionData, int]:
+        session = self._sessions.load_session(request.cookies.get(COOKIE_NAME))
+        if session is None:
+            raise web.HTTPFound(self._message_url("Please sign in first.", level="error"))
+
+        guild_id = self._parse_positive_int(request.match_info["guild_id"], "guild_id")
+        try:
+            guilds = await self._fetch_user_guilds(session)
+        except ClientResponseError as exc:
+            if exc.status == HTTPStatus.UNAUTHORIZED:
+                raise web.HTTPFound(self._message_url("Your Discord session expired. Please sign in again.", level="error")) from exc
+            if exc.status == HTTPStatus.TOO_MANY_REQUESTS:
+                raise web.HTTPFound(self._message_url("Discord is rate limiting server checks. Wait a few seconds and try again.", level="warning")) from exc
+            raise
+        allowed_guild_ids = {
+            self._parse_positive_int(guild["id"], "guild id")
+            for guild in guilds
+            if self._can_manage_guild(guild)
+        }
+        if guild_id not in allowed_guild_ids:
+            raise web.HTTPForbidden(text="You do not have permission to manage this guild.")
+
+        return session, guild_id
+
+    async def _exchange_code(self, code: str) -> dict[str, object]:
+        async with self._http_session.post(
+            f"{DISCORD_API_BASE}/oauth2/token",
+            data={
+                "client_id": self._settings.discord_client_id,
+                "client_secret": self._settings.discord_client_secret,
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": self._settings.discord_oauth_redirect_uri,
+            },
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        ) as response:
+            response.raise_for_status()
+            return await response.json()
+
+    async def _fetch_current_user(self, access_token: str) -> dict[str, object]:
+        async with self._http_session.get(
+            f"{DISCORD_API_BASE}/users/@me",
+            headers={"Authorization": f"Bearer {access_token}"},
+        ) as response:
+            response.raise_for_status()
+            return await response.json()
+
+    async def _fetch_user_guilds(
+        self,
+        session: SessionData,
+        *,
+        allow_stale: bool = True,
+    ) -> list[dict[str, object]]:
+        cached = self._guild_cache.get(session.session_id)
+        now = time.time()
+        if cached is not None and cached.expires_at > now:
+            return cached.guilds
+
+        async with self._http_session.get(
+            f"{DISCORD_API_BASE}/users/@me/guilds",
+            headers={"Authorization": f"Bearer {session.access_token}"},
+        ) as response:
+            if response.status == HTTPStatus.TOO_MANY_REQUESTS and cached is not None and allow_stale:
+                return cached.guilds
+            response.raise_for_status()
+            payload = await response.json()
+        if not isinstance(payload, list):
+            raise ValueError("Discord guild payload must be a list.")
+        guilds = [guild for guild in payload if isinstance(guild, dict)]
+        self._store_guild_cache(session.session_id, guilds)
+        return guilds
+
+    def _render_logged_out_page(self, *, message: str, level: str) -> str:
+        return self._render_page(
+            title="Mangabot Control Panel",
+            body="""
+            <section class="panel">
+              <h1>Mangabot Control Panel</h1>
+              <p>Sign in with Discord to manage manga subscriptions per server.</p>
+              <a class="button" href="/login">Sign in with Discord</a>
+            </section>
+            """,
+            message=message,
+            level=level,
+        )
+
+    def _render_dashboard_page(
+        self,
+        *,
+        session: SessionData,
+        manageable_guilds: list[dict[str, object]],
+        configs: dict[int, GuildConfig],
+        bot_guild_ids: set[int],
+        message: str,
+        level: str,
+    ) -> str:
+        configured_guild_count = len(configs)
+        connected_guild_count = len(bot_guild_ids)
+        guild_sections = []
+        for guild in manageable_guilds:
+            guild_id = self._parse_positive_int(guild["id"], "guild id")
+            config = configs.get(guild_id)
+            bot_present = guild_id in bot_guild_ids
+            guild_sections.append(
+                self._render_guild_card(
+                    guild=guild,
+                    config=config,
+                    bot_present=bot_present,
+                    csrf_token=session.csrf_token,
+                )
+            )
+
+        if not guild_sections:
+            guild_sections.append(
+                """
+                <section class="panel">
+                  <h2>No manageable servers found</h2>
+                  <p>Your Discord account needs either server ownership, Administrator, or Manage Server permissions.</p>
+                </section>
+                """
+            )
+
+        avatar = (
+            f'<img class="avatar" src="{html.escape(session.avatar_url)}" alt="Avatar" />'
+            if session.avatar_url
+            else '<div class="avatar avatar-fallback"></div>'
+        )
+        body = f"""
+        <section class="panel header">
+          <div class="header-row">
+            <div>
+              <h1>Mangabot Control Panel</h1>
+              <p>Manage forum targets and manga subscriptions for every Discord server this bot should publish into.</p>
+            </div>
+            <form method="post" action="/logout">
+              <button class="button secondary" type="submit">Sign out</button>
+            </form>
+          </div>
+          <div class="user-row">
+            {avatar}
+            <div>
+              <strong>{html.escape(session.username)}</strong><br />
+              <span class="muted">Signed in with Discord</span>
+            </div>
+          </div>
+        </section>
+        {self._render_setup_panel(configured_guild_count=configured_guild_count, connected_guild_count=connected_guild_count)}
+        {''.join(guild_sections)}
+        """
+        return self._render_page(
+            title="Mangabot Control Panel",
+            body=body,
+            message=message,
+            level=level,
+        )
+
+    def _render_setup_panel(self, *, configured_guild_count: int, connected_guild_count: int) -> str:
+        return f"""
+        <section class="panel">
+          <div class="guild-header">
+            <div>
+              <h2>Setup</h2>
+              <p class="muted">Invite the bot, save the forum channel, then add mangas for each server.</p>
+            </div>
+            <a class="button" href="{html.escape(self._build_bot_invite_url())}" target="_blank" rel="noreferrer">Invite bot</a>
+          </div>
+          <div class="setup-grid">
+            <div class="setup-card">
+              <strong>{configured_guild_count}</strong><br />
+              <span class="muted">Configured servers</span>
+            </div>
+            <div class="setup-card">
+              <strong>{connected_guild_count}</strong><br />
+              <span class="muted">Servers where the bot is already present</span>
+            </div>
+          </div>
+          <ol class="setup-list">
+            <li>Invite the bot to a new server from here or with the per-server invite button below.</li>
+            <li>Save the target forum channel ID for that server.</li>
+            <li>Add one or more Mangapill URLs to start polling.</li>
+          </ol>
+        </section>
+        """
+
+    def _render_guild_card(
+        self,
+        *,
+        guild: dict[str, object],
+        config: GuildConfig | None,
+        bot_present: bool,
+        csrf_token: str,
+    ) -> str:
+        guild_id = self._parse_positive_int(guild["id"], "guild id")
+        forum_channel_id = "" if config is None else str(config.forum_channel_id)
+        invite_button = ""
+        if not bot_present:
+            invite_button = (
+                f'<a class="button secondary" href="{html.escape(self._build_bot_invite_url(guild_id))}" '
+                'target="_blank" rel="noreferrer">Invite to this server</a>'
+            )
+        manga_rows = ""
+        if config and config.mangas:
+            manga_rows = "".join(
+                f"""
+                <li class="manga-row">
+                  <div>
+                    <strong>{html.escape(manga.short_name)}</strong><br />
+                    <span class="muted">{html.escape(manga.url)}</span>
+                  </div>
+                  <form method="post" action="/guilds/{guild_id}/mangas/{quote(manga.short_name, safe='')}/delete">
+                    <input type="hidden" name="csrf_token" value="{html.escape(csrf_token)}" />
+                    <button class="button secondary" type="submit">Remove</button>
+                  </form>
+                </li>
+                """
+                for manga in config.mangas
+            )
+        else:
+            manga_rows = '<li class="empty-state">No mangas configured yet.</li>'
+
+        bot_status = "Connected" if bot_present else "Not in this server yet"
+        bot_status_class = "success" if bot_present else "warning"
+        test_button = ""
+        if config is not None and bot_present:
+            test_button = f"""
+            <button class="button secondary" type="submit" formaction="/guilds/{guild_id}/test" formmethod="post">
+              Send test post
+            </button>
+            """
+        return f"""
+        <section class="panel guild-card">
+          <div class="guild-header">
+            <div>
+              <h2>{html.escape(str(guild.get("name", guild_id)))}</h2>
+              <p class="muted">Guild ID: {guild_id}</p>
+            </div>
+            <div class="guild-actions">
+              <span class="pill {bot_status_class}">{bot_status}</span>
+              {invite_button}
+            </div>
+          </div>
+          <form class="settings-form" method="post" action="/guilds/{guild_id}/settings">
+            <input type="hidden" name="csrf_token" value="{html.escape(csrf_token)}" />
+            <label>
+              Forum channel ID
+              <input type="text" name="forum_channel_id" value="{html.escape(forum_channel_id)}" placeholder="123456789012345678" required />
+            </label>
+            <div class="settings-actions">
+              <button class="button" type="submit">Save server settings</button>
+              {test_button}
+            </div>
+          </form>
+          <div class="manga-list">
+            <h3>Manga subscriptions</h3>
+            <ul>{manga_rows}</ul>
+          </div>
+          <form class="manga-form" method="post" action="/guilds/{guild_id}/mangas">
+            <input type="hidden" name="csrf_token" value="{html.escape(csrf_token)}" />
+            <label>
+              Short name
+              <input type="text" name="short_name" placeholder="one-piece" required />
+            </label>
+            <label>
+              Manga URL
+              <input type="url" name="url" placeholder="https://mangapill.com/manga/2/one-piece" required />
+            </label>
+            <button class="button" type="submit">Add manga</button>
+          </form>
+        </section>
+        """
+
+    def _render_page(self, *, title: str, body: str, message: str, level: str) -> str:
+        banner = ""
+        if message:
+            banner = (
+                f'<div class="flash {html.escape(level or "info")}">{html.escape(message)}</div>'
+            )
+
+        return f"""<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{html.escape(title)}</title>
+    <style>
+      :root {{
+        color-scheme: light;
+        --bg: #f4efe6;
+        --panel: #fffaf2;
+        --ink: #1f1a17;
+        --muted: #6a6159;
+        --accent: #b04a1f;
+        --accent-dark: #8f3611;
+        --border: #d7c7b4;
+        --success: #2d6a4f;
+        --warning: #9c5b16;
+        --error: #8f1d1d;
+      }}
+      * {{ box-sizing: border-box; }}
+      body {{
+        margin: 0;
+        font-family: "Iowan Old Style", "Palatino Linotype", serif;
+        background: radial-gradient(circle at top, #fff8ec 0%, var(--bg) 55%, #e9dcc9 100%);
+        color: var(--ink);
+      }}
+      main {{
+        max-width: 1100px;
+        margin: 0 auto;
+        padding: 32px 20px 48px;
+      }}
+      .panel {{
+        background: rgba(255, 250, 242, 0.94);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 22px;
+        box-shadow: 0 18px 40px rgba(76, 48, 23, 0.08);
+        margin-bottom: 20px;
+      }}
+      .header-row, .guild-header, .user-row {{
+        display: flex;
+        gap: 16px;
+        justify-content: space-between;
+        align-items: center;
+      }}
+      .guild-actions {{
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+      }}
+      .user-row {{ justify-content: flex-start; margin-top: 18px; }}
+      h1, h2, h3 {{ margin: 0 0 10px; }}
+      p {{ margin: 0; line-height: 1.5; }}
+      .muted {{ color: var(--muted); }}
+      .button {{
+        appearance: none;
+        border: 0;
+        border-radius: 999px;
+        background: var(--accent);
+        color: white;
+        padding: 11px 18px;
+        font: inherit;
+        text-decoration: none;
+        cursor: pointer;
+      }}
+      .button:hover {{ background: var(--accent-dark); }}
+      .button.secondary {{
+        background: transparent;
+        color: var(--ink);
+        border: 1px solid var(--border);
+      }}
+      .flash {{
+        border-radius: 14px;
+        padding: 14px 16px;
+        margin-bottom: 18px;
+        border: 1px solid var(--border);
+        background: #fff4de;
+      }}
+      .flash.success {{ background: #edf7ef; color: var(--success); border-color: #bad8c4; }}
+      .flash.error {{ background: #fdeeee; color: var(--error); border-color: #e6baba; }}
+      .flash.warning {{ background: #fff3e4; color: var(--warning); border-color: #ebcfaa; }}
+      .pill {{
+        display: inline-block;
+        border-radius: 999px;
+        padding: 8px 12px;
+        font-size: 0.92rem;
+      }}
+      .pill.success {{ background: #edf7ef; color: var(--success); }}
+      .pill.warning {{ background: #fff3e4; color: var(--warning); }}
+      .setup-grid {{
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
+        margin-top: 18px;
+      }}
+      .setup-card {{
+        background: white;
+        border: 1px solid #eadfce;
+        border-radius: 14px;
+        padding: 16px;
+      }}
+      .setup-list {{
+        margin: 18px 0 0;
+        padding-left: 20px;
+        line-height: 1.6;
+      }}
+      form {{ margin: 0; }}
+      .settings-form, .manga-form {{
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 14px;
+        margin-top: 18px;
+        align-items: end;
+      }}
+      .settings-actions {{
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+      }}
+      .manga-form {{ grid-template-columns: 1fr 2fr auto; }}
+      label {{
+        display: block;
+        font-size: 0.95rem;
+      }}
+      input {{
+        width: 100%;
+        margin-top: 8px;
+        padding: 11px 12px;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: white;
+        font: inherit;
+      }}
+      .manga-list {{ margin-top: 22px; }}
+      ul {{
+        list-style: none;
+        padding: 0;
+        margin: 14px 0 0;
+        display: grid;
+        gap: 12px;
+      }}
+      .manga-row {{
+        display: flex;
+        gap: 12px;
+        justify-content: space-between;
+        align-items: center;
+        padding: 14px;
+        border-radius: 14px;
+        background: white;
+        border: 1px solid #eadfce;
+      }}
+      .empty-state {{
+        padding: 14px;
+        border-radius: 14px;
+        background: rgba(255,255,255,0.65);
+        color: var(--muted);
+        border: 1px dashed var(--border);
+      }}
+      .avatar {{
+        width: 48px;
+        height: 48px;
+        border-radius: 50%;
+        object-fit: cover;
+        border: 1px solid var(--border);
+      }}
+      .avatar-fallback {{
+        background: linear-gradient(135deg, #d7c7b4, #f0d6b1);
+      }}
+      @media (max-width: 820px) {{
+        .header-row, .guild-header, .user-row {{
+          flex-direction: column;
+          align-items: flex-start;
+        }}
+        .guild-actions {{
+          justify-content: flex-start;
+        }}
+        .settings-form, .manga-form {{
+          grid-template-columns: 1fr;
+        }}
+        .settings-actions {{
+          justify-content: flex-start;
+        }}
+        .setup-grid {{
+          grid-template-columns: 1fr;
+        }}
+        .manga-row {{
+          flex-direction: column;
+          align-items: flex-start;
+        }}
+      }}
+    </style>
+  </head>
+  <body>
+    <main>
+      {banner}
+      {body}
+    </main>
+  </body>
+</html>
+"""
+
+    def _logout_redirect(self, request: web.Request, message: str, *, level: str) -> web.HTTPFound:
+        session = self._sessions.load_session(request.cookies.get(COOKIE_NAME))
+        if session is not None:
+            self._guild_cache.pop(session.session_id, None)
+        self._sessions.destroy_session(request.cookies.get(COOKIE_NAME))
+        response = web.HTTPFound(self._message_url(message, level=level))
+        response.del_cookie(COOKIE_NAME)
+        raise response
+
+    def _message_url(self, message: str, *, level: str) -> str:
+        return f"/?{urlencode({'message': message, 'level': level})}"
+
+    def _html_response(self, html_text: str) -> web.Response:
+        return web.Response(text=html_text, content_type="text/html")
+
+    def _store_guild_cache(self, session_id: str, guilds: list[dict[str, object]]) -> None:
+        self._guild_cache[session_id] = CachedGuilds(
+            guilds=guilds,
+            expires_at=time.time() + 30,
+        )
+
+    def _can_manage_guild(self, guild: dict[str, object]) -> bool:
+        if bool(guild.get("owner")):
+            return True
+
+        permissions = int(str(guild.get("permissions", "0")))
+        return bool(permissions & DISCORD_ADMINISTRATOR or permissions & DISCORD_MANAGE_GUILD)
+
+    def _require_csrf(self, session: SessionData, submitted_token: str | None) -> None:
+        if not submitted_token or not secrets.compare_digest(session.csrf_token, submitted_token):
+            raise web.HTTPForbidden(text="Invalid CSRF token.")
+
+    def _parse_positive_int(self, raw_value: object, field_name: str) -> int:
+        try:
+            value = int(str(raw_value).strip())
+        except (TypeError, ValueError) as exc:
+            raise web.HTTPBadRequest(text=f"{field_name} must be an integer.") from exc
+        if value <= 0:
+            raise web.HTTPBadRequest(text=f"{field_name} must be greater than zero.")
+        return value
+
+    def _avatar_url(self, payload: dict[str, object]) -> str | None:
+        avatar = payload.get("avatar")
+        user_id = payload.get("id")
+        if not avatar or not user_id:
+            return None
+        return f"https://cdn.discordapp.com/avatars/{user_id}/{avatar}.png?size=128"
+
+    def _build_bot_invite_url(self, guild_id: int | None = None) -> str:
+        params: dict[str, str | int] = {
+            "client_id": self._settings.discord_client_id,
+            "scope": "bot",
+            "permissions": BOT_REQUIRED_PERMISSIONS,
+        }
+        if guild_id is not None:
+            params["guild_id"] = guild_id
+            params["disable_guild_select"] = "true"
+        return f"https://discord.com/oauth2/authorize?{urlencode(params)}"

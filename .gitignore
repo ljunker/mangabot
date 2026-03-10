@@ -1,6 +1,11 @@
 .idea
 .env
 .env.fish
+.env.old
 .mangabot-state.json
+.mangabot.db
+*.db
+*.db-shm
+*.db-wal
 __pycache__/
 *.pyc
