@@ -18,6 +18,7 @@ class Chapter:
 @dataclass(frozen=True, slots=True)
 class MangaFeed:
     manga_title: str
+    cover_image_url: str | None
     chapters: list[Chapter]
 
 
@@ -32,11 +33,12 @@ class MangapillClient:
 
         soup = BeautifulSoup(html, "html.parser")
         manga_title = self._extract_manga_title(soup, entry)
+        cover_image_url = self._extract_cover_image_url(soup, entry.url)
         chapters = self._extract_chapters(soup, entry.url)
         if not chapters:
             raise ValueError(f"No chapter links found for {entry.short_name} ({entry.url}).")
 
-        return MangaFeed(manga_title=manga_title, chapters=chapters)
+        return MangaFeed(manga_title=manga_title, cover_image_url=cover_image_url, chapters=chapters)
 
     def _extract_manga_title(self, soup: BeautifulSoup, entry: MangaEntry) -> str:
         header = soup.find("h1")
@@ -75,3 +77,20 @@ class MangapillClient:
             chapters.append(Chapter(title=title, url=normalized_url))
 
         return chapters
+
+    def _extract_cover_image_url(self, soup: BeautifulSoup, page_url: str) -> str | None:
+        for selector, attribute in (
+            ('meta[property="og:image"]', "content"),
+            ('meta[name="twitter:image"]', "content"),
+            (".container img.img-fluid", "src"),
+            ("img.object-cover", "src"),
+            ("img.rounded", "src"),
+        ):
+            element = soup.select_one(selector)
+            if element is None:
+                continue
+            raw_url = str(element.get(attribute, "")).strip()
+            if not raw_url:
+                continue
+            return urljoin(page_url, raw_url)
+        return None
