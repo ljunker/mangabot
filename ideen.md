@@ -6,7 +6,7 @@
 - ~~Fehlerbenachrichtigungen in einen Admin-Channel oder Webhook schicken~~
 - Manga pro Guild pausieren und fortsetzen
 - Rollenbasierte Rechte im Web-UI
-- Cover oder Thumbnail im Discord-Post anzeigen
+- ~~Cover oder Thumbnail im Discord-Post anzeigen~~
 - Polling pro Guild oder Manga zeitlich steuern
 - Import und Export der Guild-Konfiguration
 - Weitere Quellen neben Mangapill unterstuetzen
