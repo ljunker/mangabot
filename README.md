@@ -118,6 +118,25 @@ DISCORD_OAUTH_REDIRECT_URI=https://mangabot.your.server.de:8443/oauth/callback
 
 Add that same URL to the Discord developer portal as an allowed OAuth2 redirect URI.
 
+## Release
+
+Use the release helper to bump the project version, commit the version change, and create a git tag in one step:
+
+```bash
+./scripts/release_version.py patch
+```
+
+It accepts `patch`, `minor`, `major`, or an explicit version like `0.3.0`.
+
+Examples:
+
+```bash
+./scripts/release_version.py minor
+./scripts/release_version.py 1.0.0
+```
+
+By default the script requires a clean git worktree and creates tags with a `v` prefix such as `v0.3.0`.
+
 ## Docker
 
 The image uses a multi-stage build: a builder stage creates a wheel, and a small Alpine runtime stage installs only that wheel. The same container runs both the Discord bot and the web control panel.

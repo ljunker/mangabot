@@ -295,11 +295,11 @@ class WebInterface:
             message = "Guild settings saved."
             if guild_id not in bot_guild_ids:
                 message += " Invite the bot to this server before announcements will work."
-            raise web.HTTPFound(self._message_url(message, level="success"))
+            return await self._action_response(request, session, guild_id, message, "success")
         except web.HTTPException:
             raise
         except Exception as exc:
-            raise web.HTTPFound(self._message_url(str(exc), level="error")) from exc
+            return await self._action_response(request, session, guild_id, str(exc), "error")
 
     async def _handle_add_manga(self, request: web.Request) -> web.StreamResponse:
         session, guild_id = await self._require_guild_access(request)
@@ -310,11 +310,17 @@ class WebInterface:
         url = str(form.get("url", "")).strip()
         try:
             self._config_store.add_manga(guild_id, short_name, url)
-            raise web.HTTPFound(self._message_url(f"Saved manga '{short_name}'.", level="success"))
+            return await self._action_response(
+                request,
+                session,
+                guild_id,
+                f"Saved manga '{short_name}'.",
+                "success",
+            )
         except web.HTTPException:
             raise
         except Exception as exc:
-            raise web.HTTPFound(self._message_url(str(exc), level="error")) from exc
+            return await self._action_response(request, session, guild_id, str(exc), "error")
 
     async def _handle_send_test(self, request: web.Request) -> web.StreamResponse:
         session, guild_id = await self._require_guild_access(request)
@@ -323,13 +329,17 @@ class WebInterface:
 
         try:
             await self._send_test_announcement(guild_id)
-            raise web.HTTPFound(
-                self._message_url("Test announcement sent.", level="success")
+            return await self._action_response(
+                request,
+                session,
+                guild_id,
+                "Test announcement sent.",
+                "success",
             )
         except web.HTTPException:
             raise
         except Exception as exc:
-            raise web.HTTPFound(self._message_url(str(exc), level="error")) from exc
+            return await self._action_response(request, session, guild_id, str(exc), "error")
 
     async def _handle_delete_manga(self, request: web.Request) -> web.StreamResponse:
         session, guild_id = await self._require_guild_access(request)
@@ -339,11 +349,17 @@ class WebInterface:
         short_name = request.match_info["short_name"]
         try:
             self._config_store.remove_manga(guild_id, short_name)
-            raise web.HTTPFound(self._message_url(f"Removed manga '{short_name}'.", level="success"))
+            return await self._action_response(
+                request,
+                session,
+                guild_id,
+                f"Removed manga '{short_name}'.",
+                "success",
+            )
         except web.HTTPException:
             raise
         except Exception as exc:
-            raise web.HTTPFound(self._message_url(str(exc), level="error")) from exc
+            return await self._action_response(request, session, guild_id, str(exc), "error")
 
     async def _require_guild_access(self, request: web.Request) -> tuple[SessionData, int]:
         session = self._sessions.load_session(request.cookies.get(COOKIE_NAME))
@@ -503,7 +519,7 @@ class WebInterface:
 
     def _render_setup_panel(self, *, configured_guild_count: int, connected_guild_count: int) -> str:
         return f"""
-        <section class="panel">
+        <section class="panel" id="setup-panel">
           <div class="guild-header">
             <div>
               <h2>Setup</h2>
@@ -554,7 +570,7 @@ class WebInterface:
                     <strong>{html.escape(manga.short_name)}</strong><br />
                     <span class="muted">{html.escape(manga.url)}</span>
                   </div>
-                  <form method="post" action="/guilds/{guild_id}/mangas/{quote(manga.short_name, safe='')}/delete">
+                  <form method="post" action="/guilds/{guild_id}/mangas/{quote(manga.short_name, safe='')}/delete" data-async="true">
                     <input type="hidden" name="csrf_token" value="{html.escape(csrf_token)}" />
                     <button class="button secondary" type="submit">Remove</button>
                   </form>
@@ -575,7 +591,7 @@ class WebInterface:
             </button>
             """
         return f"""
-        <section class="panel guild-card">
+        <section class="panel guild-card" id="guild-card-{guild_id}" data-guild-id="{guild_id}">
           <div class="guild-header">
             <div>
               <h2>{html.escape(str(guild.get("name", guild_id)))}</h2>
@@ -586,7 +602,7 @@ class WebInterface:
               {invite_button}
             </div>
           </div>
-          <form class="settings-form" method="post" action="/guilds/{guild_id}/settings">
+          <form class="settings-form" method="post" action="/guilds/{guild_id}/settings" data-async="true">
             <input type="hidden" name="csrf_token" value="{html.escape(csrf_token)}" />
             <label>
               Forum channel ID
@@ -601,7 +617,7 @@ class WebInterface:
             <h3>Manga subscriptions</h3>
             <ul>{manga_rows}</ul>
           </div>
-          <form class="manga-form" method="post" action="/guilds/{guild_id}/mangas">
+          <form class="manga-form" method="post" action="/guilds/{guild_id}/mangas" data-async="true">
             <input type="hidden" name="csrf_token" value="{html.escape(csrf_token)}" />
             <label>
               Short name
@@ -617,11 +633,7 @@ class WebInterface:
         """
 
     def _render_page(self, *, title: str, body: str, message: str, level: str) -> str:
-        banner = ""
-        if message:
-            banner = (
-                f'<div class="flash {html.escape(level or "info")}">{html.escape(message)}</div>'
-            )
+        banner = self._render_flash(message, level, extra_class="toast")
 
         return f"""<!DOCTYPE html>
 <html lang="en">
@@ -707,6 +719,19 @@ class WebInterface:
       .flash.success {{ background: #edf7ef; color: var(--success); border-color: #bad8c4; }}
       .flash.error {{ background: #fdeeee; color: var(--error); border-color: #e6baba; }}
       .flash.warning {{ background: #fff3e4; color: var(--warning); border-color: #ebcfaa; }}
+      .toast-container {{
+        position: fixed;
+        top: 18px;
+        right: 18px;
+        z-index: 1000;
+        width: min(360px, calc(100vw - 24px));
+        pointer-events: none;
+      }}
+      .toast {{
+        margin: 0 0 12px;
+        box-shadow: 0 18px 40px rgba(76, 48, 23, 0.16);
+        pointer-events: auto;
+      }}
       .pill {{
         display: inline-block;
         border-radius: 999px;
@@ -821,9 +846,84 @@ class WebInterface:
   </head>
   <body>
     <main>
-      {banner}
+      <div id="flash-container" class="toast-container">{banner}</div>
       {body}
     </main>
+    <script>
+      const scheduleToastCleanup = () => {{
+        const flashContainer = document.getElementById("flash-container");
+        if (!flashContainer) {{
+          return;
+        }}
+        const toasts = flashContainer.querySelectorAll(".toast");
+        toasts.forEach((toast) => {{
+          if (toast.dataset.hideScheduled === "1") {{
+            return;
+          }}
+          toast.dataset.hideScheduled = "1";
+          window.setTimeout(() => {{
+            toast.remove();
+          }}, 4200);
+        }});
+      }};
+
+      scheduleToastCleanup();
+
+      document.addEventListener("submit", async (event) => {{
+        const form = event.target;
+        if (!(form instanceof HTMLFormElement) || form.dataset.async !== "true") {{
+          return;
+        }}
+
+        event.preventDefault();
+        const submitter = event.submitter;
+        const action = submitter?.getAttribute("formaction") || form.action;
+        const method = submitter?.getAttribute("formmethod") || form.method || "post";
+        const formData = new FormData(form);
+
+        try {{
+          const response = await fetch(action, {{
+            method: method.toUpperCase(),
+            body: formData,
+            headers: {{
+              "X-Mangabot-Partial": "1",
+              "Accept": "application/json"
+            }}
+          }});
+
+          const contentType = response.headers.get("content-type") || "";
+          if (response.redirected || !contentType.includes("application/json")) {{
+            window.location.href = response.url;
+            return;
+          }}
+
+          const payload = await response.json();
+          const flashContainer = document.getElementById("flash-container");
+          if (flashContainer && typeof payload.flash_html === "string") {{
+            flashContainer.innerHTML = payload.flash_html;
+            scheduleToastCleanup();
+          }}
+
+          const setupPanel = document.getElementById("setup-panel");
+          if (setupPanel && typeof payload.setup_html === "string" && payload.setup_html) {{
+            setupPanel.outerHTML = payload.setup_html;
+          }}
+
+          if (payload.guild_id && typeof payload.card_html === "string" && payload.card_html) {{
+            const card = document.getElementById(`guild-card-${{payload.guild_id}}`);
+            if (card) {{
+              card.outerHTML = payload.card_html;
+            }}
+          }}
+        }} catch (_error) {{
+          const flashContainer = document.getElementById("flash-container");
+          if (flashContainer) {{
+            flashContainer.innerHTML = '<div class="flash error toast">Request failed. Please try again.</div>';
+            scheduleToastCleanup();
+          }}
+        }}
+      }});
+    </script>
   </body>
 </html>
 """
@@ -842,6 +942,75 @@ class WebInterface:
 
     def _html_response(self, html_text: str) -> web.Response:
         return web.Response(text=html_text, content_type="text/html")
+
+    async def _action_response(
+        self,
+        request: web.Request,
+        session: SessionData,
+        guild_id: int,
+        message: str,
+        level: str,
+    ) -> web.StreamResponse:
+        if not self._is_partial_request(request):
+            raise web.HTTPFound(self._message_url(message, level=level))
+
+        manageable_guilds, configs, bot_guild_ids = await self._load_dashboard_state(session)
+        guild = next(
+            (
+                guild
+                for guild in manageable_guilds
+                if self._parse_positive_int(guild["id"], "guild id") == guild_id
+            ),
+            None,
+        )
+
+        card_html = ""
+        if guild is not None:
+            card_html = self._render_guild_card(
+                guild=guild,
+                config=configs.get(guild_id),
+                bot_present=guild_id in bot_guild_ids,
+                csrf_token=session.csrf_token,
+            )
+
+        setup_html = self._render_setup_panel(
+            configured_guild_count=len(configs),
+            connected_guild_count=len(bot_guild_ids),
+        )
+        return web.json_response(
+            {
+                "guild_id": guild_id,
+                "card_html": card_html,
+                "setup_html": setup_html,
+                "flash_html": self._render_flash(message, level, extra_class="toast"),
+            }
+        )
+
+    async def _load_dashboard_state(
+        self,
+        session: SessionData,
+    ) -> tuple[list[dict[str, object]], dict[int, GuildConfig], set[int]]:
+        guilds = await self._fetch_user_guilds(session)
+        manageable_guilds = [guild for guild in guilds if self._can_manage_guild(guild)]
+        configs = {
+            config.guild_id: config
+            for config in self._config_store.list_guild_configs()
+            if config.guild_id is not None
+        }
+        return manageable_guilds, configs, self._get_bot_guild_ids()
+
+    def _render_flash(self, message: str, level: str, *, extra_class: str = "") -> str:
+        if not message:
+            return ""
+        classes = " ".join(
+            class_name
+            for class_name in ("flash", html.escape(level or "info"), extra_class.strip())
+            if class_name
+        )
+        return f'<div class="{classes}">{html.escape(message)}</div>'
+
+    def _is_partial_request(self, request: web.Request) -> bool:
+        return request.headers.get("X-Mangabot-Partial") == "1"
 
     def _store_guild_cache(self, session_id: str, guilds: list[dict[str, object]]) -> None:
         self._guild_cache[session_id] = CachedGuilds(
