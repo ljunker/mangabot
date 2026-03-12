@@ -191,6 +191,18 @@ The web UI lets you:
 
 The control panel only shows servers where your Discord user is the owner or has `Administrator` / `Manage Server`. If the bot has not been invited to a server yet, you can still save configuration, but announcements will not work until the bot joins that guild.
 
+## Slash Commands
+
+The bot also syncs server-local slash commands under `/manga`:
+
+- `/manga list`
+- `/manga set-channel`
+- `/manga add`
+- `/manga remove`
+- `/manga test`
+
+These commands require `Manage Server` or `Administrator`.
+
 ### Publish to Docker Hub with GitHub Actions
 
 The repository includes two GitHub Actions workflows:

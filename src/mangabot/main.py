@@ -8,6 +8,7 @@ from typing import cast
 
 import aiohttp
 import discord
+from discord import app_commands
 
 from .config import GuildConfig, MangaEntry, Settings, load_settings
 from .database import ConfigStore
@@ -31,9 +32,12 @@ class MangaBot(discord.Client):
         self._settings = settings
         self._config_store = config_store
         self._state_store = state_store
+        self.tree = app_commands.CommandTree(self)
         self._poll_task: asyncio.Task[None] | None = None
         self._http_session: aiohttp.ClientSession | None = None
         self._web_interface: WebInterface | None = None
+        self._commands_synced = False
+        self._register_app_commands()
 
     async def setup_hook(self) -> None:
         timeout = aiohttp.ClientTimeout(total=self._settings.request_timeout_seconds)
@@ -78,12 +82,18 @@ class MangaBot(discord.Client):
             getattr(user, "id", "unknown"),
             len(self._config_store.list_guild_configs()),
         )
+        if not self._commands_synced:
+            await self._sync_app_commands()
+            self._commands_synced = True
         if self._settings.web is not None:
             LOGGER.info(
                 "Web control panel listening on http://%s:%s",
                 self._settings.web.host,
                 self._settings.web.port,
             )
+
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        await self._sync_guild_app_commands(guild)
 
     async def _poll_forever(self) -> None:
         await self.wait_until_ready()
@@ -302,6 +312,174 @@ class MangaBot(discord.Client):
 
     def get_connected_guild_ids(self) -> set[int]:
         return {guild.id for guild in self.guilds}
+
+    def _register_app_commands(self) -> None:
+        manga_group = app_commands.Group(
+            name="manga",
+            description="Manage manga bot configuration for this server.",
+        )
+
+        @manga_group.command(name="list", description="Show the current manga configuration for this server.")
+        async def list_config(interaction: discord.Interaction) -> None:
+            if interaction.guild is None:
+                await self._send_interaction_message(interaction, "This command can only be used in a server.")
+                return
+
+            await self._ensure_manage_guild(interaction)
+            guild_config = self._config_store.get_guild_config(interaction.guild.id)
+            if guild_config is None:
+                await self._send_interaction_message(
+                    interaction,
+                    "No configuration yet. Set a forum channel first with `/manga set-channel`.",
+                )
+                return
+
+            manga_lines = (
+                "\n".join(f"- `{manga.short_name}` -> {manga.url}" for manga in guild_config.mangas)
+                if guild_config.mangas
+                else "No mangas configured yet."
+            )
+            message = (
+                f"Forum channel: <#{guild_config.forum_channel_id}>\n"
+                f"Mangas:\n{manga_lines}"
+            )
+            await self._send_interaction_message(interaction, message)
+
+        @manga_group.command(name="set-channel", description="Set the forum channel used for announcements.")
+        @app_commands.describe(channel="The Discord forum channel where new chapter posts should be created.")
+        async def set_channel(
+            interaction: discord.Interaction,
+            channel: discord.ForumChannel,
+        ) -> None:
+            if interaction.guild is None:
+                await self._send_interaction_message(interaction, "This command can only be used in a server.")
+                return
+
+            await self._ensure_manage_guild(interaction)
+            try:
+                await self.validate_forum_channel_assignment(interaction.guild.id, channel.id)
+                self._config_store.upsert_guild_config(interaction.guild.id, channel.id)
+            except Exception as exc:
+                await self._send_interaction_message(interaction, str(exc))
+                return
+
+            await self._send_interaction_message(
+                interaction,
+                f"Forum channel set to {channel.mention}.",
+            )
+
+        @manga_group.command(name="add", description="Add or update a manga feed for this server.")
+        @app_commands.describe(short_name="Short identifier, for example one-piece.", url="Mangapill series URL.")
+        async def add_manga(interaction: discord.Interaction, short_name: str, url: str) -> None:
+            if interaction.guild is None:
+                await self._send_interaction_message(interaction, "This command can only be used in a server.")
+                return
+
+            await self._ensure_manage_guild(interaction)
+            try:
+                self._config_store.add_manga(interaction.guild.id, short_name, url)
+            except Exception as exc:
+                await self._send_interaction_message(interaction, str(exc))
+                return
+
+            await self._send_interaction_message(
+                interaction,
+                f"Saved manga `{short_name}` for this server.",
+            )
+
+        @manga_group.command(name="remove", description="Remove a manga feed from this server.")
+        @app_commands.describe(short_name="Short identifier of the manga to remove.")
+        async def remove_manga(interaction: discord.Interaction, short_name: str) -> None:
+            if interaction.guild is None:
+                await self._send_interaction_message(interaction, "This command can only be used in a server.")
+                return
+
+            await self._ensure_manage_guild(interaction)
+            self._config_store.remove_manga(interaction.guild.id, short_name)
+            await self._send_interaction_message(
+                interaction,
+                f"Removed manga `{short_name}` from this server.",
+            )
+
+        @remove_manga.autocomplete("short_name")
+        async def autocomplete_manga_short_name(
+            interaction: discord.Interaction,
+            current: str,
+        ) -> list[app_commands.Choice[str]]:
+            if interaction.guild is None:
+                return []
+
+            guild_config = self._config_store.get_guild_config(interaction.guild.id)
+            if guild_config is None:
+                return []
+
+            current_lower = current.lower()
+            return [
+                app_commands.Choice(name=manga.short_name, value=manga.short_name)
+                for manga in guild_config.mangas
+                if current_lower in manga.short_name.lower()
+            ][:25]
+
+        @manga_group.command(name="test", description="Send a test post to the configured forum channel.")
+        async def test_manga(interaction: discord.Interaction) -> None:
+            if interaction.guild is None:
+                await self._send_interaction_message(interaction, "This command can only be used in a server.")
+                return
+
+            await self._ensure_manage_guild(interaction)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                await self.send_test_announcement(interaction.guild.id)
+            except Exception as exc:
+                await interaction.followup.send(str(exc), ephemeral=True)
+                return
+
+            await interaction.followup.send("Test post sent.", ephemeral=True)
+
+        self.tree.add_command(manga_group)
+
+        @self.tree.error
+        async def on_app_command_error(
+            interaction: discord.Interaction,
+            error: app_commands.AppCommandError,
+        ) -> None:
+            if isinstance(error, app_commands.CheckFailure):
+                await self._send_interaction_message(interaction, str(error))
+                return
+            LOGGER.exception("Slash command failed.", exc_info=error)
+            await self._send_interaction_message(
+                interaction,
+                "The command failed. Check the bot logs for details.",
+            )
+
+    async def _sync_app_commands(self) -> None:
+        synced_guilds = 0
+        for guild in self.guilds:
+            await self._sync_guild_app_commands(guild)
+            synced_guilds += 1
+        LOGGER.info("Synced slash commands to %d guild(s).", synced_guilds)
+
+    async def _sync_guild_app_commands(self, guild: discord.Guild) -> None:
+        self.tree.clear_commands(guild=guild)
+        self.tree.copy_global_to(guild=guild)
+        await self.tree.sync(guild=guild)
+
+    async def _ensure_manage_guild(self, interaction: discord.Interaction) -> None:
+        member = interaction.user
+        if not isinstance(member, discord.Member):
+            raise app_commands.CheckFailure("This command can only be used in a server.")
+
+        permissions = member.guild_permissions
+        if permissions.administrator or permissions.manage_guild:
+            return
+
+        raise app_commands.CheckFailure("You need Manage Server or Administrator permission to use this command.")
+
+    async def _send_interaction_message(self, interaction: discord.Interaction, content: str) -> None:
+        if interaction.response.is_done():
+            await interaction.followup.send(content, ephemeral=True)
+            return
+        await interaction.response.send_message(content, ephemeral=True)
 
 
 def configure_logging() -> None:
