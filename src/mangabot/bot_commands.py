@@ -24,7 +24,6 @@ def register_app_commands(bot: MangaBot) -> None:
             await bot._send_interaction_message(interaction, "This command can only be used in a server.")
             return
 
-        await bot._ensure_manage_guild(interaction)
         guild_config = bot._config_store.get_guild_config(interaction.guild.id)
         if guild_config is None:
             await bot._send_interaction_message(

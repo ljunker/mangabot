@@ -206,7 +206,7 @@ The bot also syncs server-local slash commands under `/manga`:
 - `/manga remove`
 - `/manga test`
 
-These commands require `Manage Server` or `Administrator`.
+`/manga list` can be used by everyone in the server. The other `/manga` commands require `Manage Server` or `Administrator`.
 
 ### Publish to Docker Hub with GitHub Actions
 
