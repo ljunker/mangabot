@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 
 from .config import GuildConfig, MangaEntry, load_bootstrap_guild_configs, validate_manga_entry
+from .models import AnnouncementRecord
 
 
 class ConfigStore:
@@ -166,6 +167,86 @@ class ConfigStore:
                 (scope_key, short_name),
             )
 
+    def record_announcement(
+        self,
+        *,
+        scope_key: str,
+        guild_id: int | None,
+        short_name: str,
+        manga_title: str,
+        chapter_title: str,
+        chapter_url: str,
+        thread_id: int | None,
+        is_test: bool,
+    ) -> None:
+        with self._connection:
+            self._connection.execute(
+                """
+                INSERT INTO announcement_history (
+                    scope_key,
+                    guild_id,
+                    short_name,
+                    manga_title,
+                    chapter_title,
+                    chapter_url,
+                    thread_id,
+                    is_test
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    scope_key,
+                    guild_id,
+                    short_name,
+                    manga_title,
+                    chapter_title,
+                    chapter_url,
+                    thread_id,
+                    1 if is_test else 0,
+                ),
+            )
+
+    def list_recent_announcements(
+        self,
+        *,
+        limit: int = 20,
+        guild_id: int | None = None,
+    ) -> list[AnnouncementRecord]:
+        if limit <= 0:
+            return []
+
+        parameters: list[object] = []
+        where_clause = ""
+        if guild_id is not None:
+            where_clause = "WHERE guild_id = ?"
+            parameters.append(guild_id)
+        parameters.append(limit)
+        rows = self._connection.execute(
+            f"""
+            SELECT id, scope_key, guild_id, short_name, manga_title, chapter_title, chapter_url, thread_id, is_test, created_at
+            FROM announcement_history
+            {where_clause}
+            ORDER BY created_at DESC, id DESC
+            LIMIT ?
+            """,
+            parameters,
+        ).fetchall()
+        return [
+            AnnouncementRecord(
+                id=int(row["id"]),
+                scope_key=str(row["scope_key"]),
+                guild_id=int(row["guild_id"]) if row["guild_id"] is not None else None,
+                short_name=str(row["short_name"]),
+                manga_title=str(row["manga_title"]),
+                chapter_title=str(row["chapter_title"]),
+                chapter_url=str(row["chapter_url"]),
+                thread_id=int(row["thread_id"]) if row["thread_id"] is not None else None,
+                is_test=bool(row["is_test"]),
+                created_at=str(row["created_at"]),
+            )
+            for row in rows
+        ]
+
     def _initialize(self) -> None:
         with self._connection:
             self._connection.executescript(
@@ -213,6 +294,25 @@ class ConfigStore:
                         REFERENCES manga_entries(scope_key, short_name)
                         ON DELETE CASCADE
                 );
+
+                CREATE TABLE IF NOT EXISTS announcement_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scope_key TEXT NOT NULL,
+                    guild_id INTEGER,
+                    short_name TEXT NOT NULL,
+                    manga_title TEXT NOT NULL,
+                    chapter_title TEXT NOT NULL,
+                    chapter_url TEXT NOT NULL,
+                    thread_id INTEGER,
+                    is_test INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_announcement_history_created_at
+                    ON announcement_history(created_at DESC, id DESC);
+
+                CREATE INDEX IF NOT EXISTS idx_announcement_history_guild_id
+                    ON announcement_history(guild_id, created_at DESC, id DESC);
                 """
             )
             self._connection.execute(

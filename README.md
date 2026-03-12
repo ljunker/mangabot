@@ -58,6 +58,11 @@ uv run mangabot
 
 Then open [http://localhost:8080](http://localhost:8080), sign in with Discord, and manage manga subscriptions per server from the browser.
 
+The same web server also exposes:
+
+- `/status` for a human-readable runtime and announcement overview
+- `/health` for a small JSON health payload
+
 If you want to preload servers and mangas before the first start, also create `mangas.yaml` from [`mangas.example.yaml`](/Users/lj/PycharmProjects/mangabot/mangas.example.yaml).
 
 Before the web UI works, configure your Discord application:
@@ -191,6 +196,8 @@ The web UI lets you:
 - choose forum tags per manga from a multi-select in the server card
 - send a test post to verify the forum channel setup
 - add and remove manga subscriptions per server
+- see the most recently posted chapters per server
+- open a dedicated status page with bot health, last poll times, and recent posts across all servers
 
 The control panel only shows servers where your Discord user is the owner or has `Administrator` / `Manage Server`. If the bot has not been invited to a server yet, you can still save configuration, but announcements will not work until the bot joins that guild.
 

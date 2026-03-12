@@ -7,6 +7,7 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from http import HTTPStatus
 from urllib.parse import quote, urlencode
 
@@ -14,6 +15,7 @@ from aiohttp import ClientResponseError, ClientSession, web
 
 from .config import ForumTagCatalog, GuildConfig, MangaEntry, WebSettings
 from .database import ConfigStore
+from .models import AnnouncementRecord, BotRuntimeStatus
 
 COOKIE_NAME = "mangabot_session"
 DISCORD_API_BASE = "https://discord.com/api/v10"
@@ -131,6 +133,7 @@ class WebInterface:
         http_session: ClientSession,
         *,
         get_bot_guild_ids: Callable[[], set[int]],
+        get_runtime_status: Callable[[], BotRuntimeStatus],
         list_forum_tags: Callable[[int, int], Awaitable[ForumTagCatalog]],
         validate_forum_channel: Callable[[int, int], Awaitable[None]],
         send_test_announcement: Callable[[int], Awaitable[None]],
@@ -139,6 +142,7 @@ class WebInterface:
         self._config_store = config_store
         self._http_session = http_session
         self._get_bot_guild_ids = get_bot_guild_ids
+        self._get_runtime_status = get_runtime_status
         self._list_forum_tags = list_forum_tags
         self._validate_forum_channel = validate_forum_channel
         self._send_test_announcement = send_test_announcement
@@ -152,6 +156,8 @@ class WebInterface:
         app.add_routes(
             [
                 web.get("/", self._handle_index),
+                web.get("/health", self._handle_health),
+                web.get("/status", self._handle_status),
                 web.get("/login", self._handle_login),
                 web.get("/oauth/callback", self._handle_oauth_callback),
                 web.post("/logout", self._handle_logout),
@@ -212,7 +218,7 @@ class WebInterface:
             for guild in guilds
             if self._can_manage_guild(guild)
         ]
-        configs, bot_guild_ids, tag_catalogs = await self._load_dashboard_configs()
+        configs, bot_guild_ids, tag_catalogs, recent_announcements = await self._load_dashboard_configs()
         return self._html_response(
             self._render_dashboard_page(
                 session=session,
@@ -220,8 +226,40 @@ class WebInterface:
                 configs=configs,
                 bot_guild_ids=bot_guild_ids,
                 tag_catalogs=tag_catalogs,
+                recent_announcements=recent_announcements,
+                runtime_status=self._get_runtime_status(),
                 message=message,
                 level=level,
+            )
+        )
+
+    async def _handle_health(self, request: web.Request) -> web.Response:
+        runtime_status = self._get_runtime_status()
+        recent_announcements = self._config_store.list_recent_announcements(limit=5)
+        return web.json_response(
+            {
+                "status": self._compute_health_level(runtime_status),
+                "runtime": self._runtime_status_payload(runtime_status),
+                "recent_announcements": [
+                    self._announcement_payload(record)
+                    for record in recent_announcements
+                ],
+            }
+        )
+
+    async def _handle_status(self, request: web.Request) -> web.Response:
+        runtime_status = self._get_runtime_status()
+        recent_announcements = self._config_store.list_recent_announcements(limit=20)
+        body = self._render_status_page(
+            runtime_status=runtime_status,
+            recent_announcements=recent_announcements,
+        )
+        return self._html_response(
+            self._render_page(
+                title="Mangabot Status",
+                body=body,
+                message="",
+                level="info",
             )
         )
 
@@ -498,6 +536,8 @@ class WebInterface:
         configs: dict[int, GuildConfig],
         bot_guild_ids: set[int],
         tag_catalogs: dict[int, ForumTagCatalog],
+        recent_announcements: dict[int, list[AnnouncementRecord]],
+        runtime_status: BotRuntimeStatus,
         message: str,
         level: str,
     ) -> str:
@@ -514,6 +554,7 @@ class WebInterface:
                     config=config,
                     bot_present=bot_present,
                     tag_catalog=tag_catalogs.get(guild_id),
+                    recent_announcements=recent_announcements.get(guild_id, []),
                     csrf_token=session.csrf_token,
                 )
             )
@@ -552,7 +593,11 @@ class WebInterface:
             </div>
           </div>
         </section>
-        {self._render_setup_panel(configured_guild_count=configured_guild_count, connected_guild_count=connected_guild_count)}
+        {self._render_setup_panel(
+            configured_guild_count=configured_guild_count,
+            connected_guild_count=connected_guild_count,
+            runtime_status=runtime_status,
+        )}
         {''.join(guild_sections)}
         """
         return self._render_page(
@@ -562,7 +607,14 @@ class WebInterface:
             level=level,
         )
 
-    def _render_setup_panel(self, *, configured_guild_count: int, connected_guild_count: int) -> str:
+    def _render_setup_panel(
+        self,
+        *,
+        configured_guild_count: int,
+        connected_guild_count: int,
+        runtime_status: BotRuntimeStatus,
+    ) -> str:
+        health_level = self._compute_health_level(runtime_status)
         return f"""
         <section class="panel" id="setup-panel">
           <div class="guild-header">
@@ -570,7 +622,10 @@ class WebInterface:
               <h2>Setup</h2>
               <p class="muted">Invite the bot, save the forum channel, then add mangas for each server.</p>
             </div>
-            <a class="button" href="{html.escape(self._build_bot_invite_url())}" target="_blank" rel="noreferrer">Invite bot</a>
+            <div class="guild-actions">
+              <a class="button secondary" href="/status">Status</a>
+              <a class="button" href="{html.escape(self._build_bot_invite_url())}" target="_blank" rel="noreferrer">Invite bot</a>
+            </div>
           </div>
           <div class="setup-grid">
             <div class="setup-card">
@@ -580,6 +635,14 @@ class WebInterface:
             <div class="setup-card">
               <strong>{connected_guild_count}</strong><br />
               <span class="muted">Servers where the bot is already present</span>
+            </div>
+            <div class="setup-card">
+              <strong class="status-{html.escape(health_level)}">{html.escape(health_level.upper())}</strong><br />
+              <span class="muted">Current bot health</span>
+            </div>
+            <div class="setup-card">
+              <strong>{html.escape(self._format_relative_timestamp(runtime_status.last_successful_poll_at))}</strong><br />
+              <span class="muted">Last successful poll</span>
             </div>
           </div>
           <ol class="setup-list">
@@ -597,6 +660,7 @@ class WebInterface:
         config: GuildConfig | None,
         bot_present: bool,
         tag_catalog: ForumTagCatalog | None,
+        recent_announcements: list[AnnouncementRecord],
         csrf_token: str,
     ) -> str:
         guild_id = self._parse_positive_int(guild["id"], "guild id")
@@ -647,6 +711,10 @@ class WebInterface:
               Send test post
             </button>
             """
+        recent_posts_html = self._render_recent_announcements(
+            guild_id=guild_id,
+            recent_announcements=recent_announcements,
+        )
         return f"""
         <section class="panel guild-card" id="guild-card-{guild_id}" data-guild-id="{guild_id}">
           <div class="guild-header">
@@ -686,6 +754,7 @@ class WebInterface:
             </label>
             <button class="button" type="submit">Add manga</button>
           </form>
+          {recent_posts_html}
         </section>
         """
 
@@ -853,7 +922,7 @@ class WebInterface:
       .pill.warning {{ background: #fff3e4; color: var(--warning); }}
       .setup-grid {{
         display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-columns: repeat(4, minmax(0, 1fr));
         gap: 14px;
         margin-top: 18px;
       }}
@@ -900,6 +969,7 @@ class WebInterface:
         min-height: 120px;
       }}
       .manga-list {{ margin-top: 22px; }}
+      .recent-posts {{ margin-top: 22px; }}
       ul {{
         list-style: none;
         padding: 0;
@@ -930,6 +1000,34 @@ class WebInterface:
       .manga-tag-note {{
         max-width: 260px;
         margin: 6px 0 0;
+      }}
+      .recent-post-row {{
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        align-items: flex-start;
+        padding: 14px;
+        border-radius: 14px;
+        background: rgba(255,255,255,0.7);
+        border: 1px solid #eadfce;
+      }}
+      .recent-post-meta {{
+        text-align: right;
+        white-space: nowrap;
+      }}
+      .status-ok {{ color: var(--success); }}
+      .status-degraded {{ color: var(--warning); }}
+      .status-error {{ color: var(--error); }}
+      .status-grid {{
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
+        margin-top: 18px;
+      }}
+      .status-list {{
+        margin: 0;
+        padding-left: 18px;
+        line-height: 1.7;
       }}
       .empty-state {{
         padding: 14px;
@@ -965,9 +1063,15 @@ class WebInterface:
         .setup-grid {{
           grid-template-columns: 1fr;
         }}
+        .status-grid {{
+          grid-template-columns: 1fr;
+        }}
         .manga-row {{
           flex-direction: column;
           align-items: flex-start;
+        }}
+        .recent-post-row {{
+          flex-direction: column;
         }}
         .manga-controls {{
           width: 100%;
@@ -1090,6 +1194,9 @@ class WebInterface:
             raise web.HTTPFound(self._message_url(message, level=level))
 
         manageable_guilds, configs, bot_guild_ids, tag_catalogs = await self._load_dashboard_state(session)
+        recent_announcements = self._group_announcements_by_guild(
+            self._config_store.list_recent_announcements(limit=200)
+        )
         guild = next(
             (
                 guild
@@ -1106,12 +1213,14 @@ class WebInterface:
                 config=configs.get(guild_id),
                 bot_present=guild_id in bot_guild_ids,
                 tag_catalog=tag_catalogs.get(guild_id),
+                recent_announcements=recent_announcements.get(guild_id, []),
                 csrf_token=session.csrf_token,
             )
 
         setup_html = self._render_setup_panel(
             configured_guild_count=len(configs),
             connected_guild_count=len(bot_guild_ids),
+            runtime_status=self._get_runtime_status(),
         )
         return web.json_response(
             {
@@ -1128,10 +1237,12 @@ class WebInterface:
     ) -> tuple[list[dict[str, object]], dict[int, GuildConfig], set[int], dict[int, ForumTagCatalog]]:
         guilds = await self._fetch_user_guilds(session)
         manageable_guilds = [guild for guild in guilds if self._can_manage_guild(guild)]
-        configs, bot_guild_ids, tag_catalogs = await self._load_dashboard_configs()
+        configs, bot_guild_ids, tag_catalogs, _recent_announcements = await self._load_dashboard_configs()
         return manageable_guilds, configs, bot_guild_ids, tag_catalogs
 
-    async def _load_dashboard_configs(self) -> tuple[dict[int, GuildConfig], set[int], dict[int, ForumTagCatalog]]:
+    async def _load_dashboard_configs(
+        self,
+    ) -> tuple[dict[int, GuildConfig], set[int], dict[int, ForumTagCatalog], dict[int, list[AnnouncementRecord]]]:
         configs = {
             config.guild_id: config
             for config in self._config_store.list_guild_configs()
@@ -1146,7 +1257,10 @@ class WebInterface:
                 tag_catalogs[guild_id] = await self._list_forum_tags(guild_id, config.forum_channel_id)
             except Exception:
                 continue
-        return configs, bot_guild_ids, tag_catalogs
+        recent_announcements = self._group_announcements_by_guild(
+            self._config_store.list_recent_announcements(limit=200)
+        )
+        return configs, bot_guild_ids, tag_catalogs, recent_announcements
 
     def _render_flash(self, message: str, level: str, *, extra_class: str = "") -> str:
         if not message:
@@ -1221,3 +1335,181 @@ class WebInterface:
             params["guild_id"] = guild_id
             params["disable_guild_select"] = "true"
         return f"https://discord.com/oauth2/authorize?{urlencode(params)}"
+
+    def _render_recent_announcements(
+        self,
+        *,
+        guild_id: int | None,
+        recent_announcements: list[AnnouncementRecord],
+        title: str = "Recent posts",
+    ) -> str:
+        if not recent_announcements:
+            return f"""
+            <div class="recent-posts">
+              <h3>{html.escape(title)}</h3>
+              <ul><li class="empty-state">No chapters posted yet.</li></ul>
+            </div>
+            """
+
+        items = "".join(
+            f"""
+            <li class="recent-post-row">
+              <div>
+                <strong>{'[TEST] ' if record.is_test else ''}{html.escape(record.manga_title)}</strong><br />
+                <span class="muted">{html.escape(record.chapter_title)}</span><br />
+                <a href="{html.escape(record.chapter_url)}" target="_blank" rel="noreferrer">Open chapter</a>
+                {self._render_thread_link(guild_id=record.guild_id if guild_id is None else guild_id, thread_id=record.thread_id)}
+              </div>
+              <div class="recent-post-meta">
+                <strong>{html.escape(record.short_name)}</strong><br />
+                <span class="muted">{html.escape(self._format_relative_timestamp(record.created_at))}</span>
+              </div>
+            </li>
+            """
+            for record in recent_announcements[:5]
+        )
+        return f"""
+        <div class="recent-posts">
+          <h3>{html.escape(title)}</h3>
+          <ul>{items}</ul>
+        </div>
+        """
+
+    def _render_thread_link(self, *, guild_id: int, thread_id: int | None) -> str:
+        if thread_id is None:
+            return ""
+        return (
+            '<br /><a href="'
+            + html.escape(f"https://discord.com/channels/{guild_id}/{thread_id}")
+            + '" target="_blank" rel="noreferrer">Open thread</a>'
+        )
+
+    def _render_status_page(
+        self,
+        *,
+        runtime_status: BotRuntimeStatus,
+        recent_announcements: list[AnnouncementRecord],
+    ) -> str:
+        health_level = self._compute_health_level(runtime_status)
+        recent_posts_html = self._render_recent_announcements(
+            guild_id=None,
+            recent_announcements=recent_announcements,
+            title="Recent posts across all servers",
+        )
+        return f"""
+        <section class="panel">
+          <div class="guild-header">
+            <div>
+              <h1>Mangabot Status</h1>
+              <p class="muted">Runtime health, polling state, and the latest published chapters.</p>
+            </div>
+            <div class="guild-actions">
+              <a class="button secondary" href="/health">Health JSON</a>
+              <a class="button secondary" href="/">Control panel</a>
+            </div>
+          </div>
+          <div class="status-grid">
+            <div class="setup-card">
+              <strong class="status-{html.escape(health_level)}">{html.escape(health_level.upper())}</strong><br />
+              <span class="muted">Overall health</span>
+            </div>
+            <div class="setup-card">
+              <strong>{runtime_status.connected_guild_count}</strong><br />
+              <span class="muted">Connected guilds</span>
+            </div>
+            <div class="setup-card">
+              <strong>{runtime_status.configured_guild_count}</strong><br />
+              <span class="muted">Configured guilds</span>
+            </div>
+            <div class="setup-card">
+              <strong>{html.escape(self._format_relative_timestamp(runtime_status.last_announcement_at))}</strong><br />
+              <span class="muted">Last announcement</span>
+            </div>
+          </div>
+        </section>
+        <section class="panel">
+          <h2>Runtime</h2>
+          <ul class="status-list">
+            <li>Started: {html.escape(self._format_absolute_timestamp(runtime_status.started_at))}</li>
+            <li>Ready: {html.escape("yes" if runtime_status.ready else "no")}</li>
+            <li>Poll running: {html.escape("yes" if runtime_status.poll_in_progress else "no")}</li>
+            <li>Last poll started: {html.escape(self._format_absolute_timestamp(runtime_status.last_poll_started_at))}</li>
+            <li>Last poll finished: {html.escape(self._format_absolute_timestamp(runtime_status.last_poll_finished_at))}</li>
+            <li>Last successful poll: {html.escape(self._format_absolute_timestamp(runtime_status.last_successful_poll_at))}</li>
+            <li>Last poll error: {html.escape(runtime_status.last_poll_error or "none")}</li>
+          </ul>
+        </section>
+        {recent_posts_html}
+        """
+
+    def _group_announcements_by_guild(
+        self,
+        announcements: list[AnnouncementRecord],
+    ) -> dict[int, list[AnnouncementRecord]]:
+        grouped: dict[int, list[AnnouncementRecord]] = {}
+        for record in announcements:
+            if record.guild_id is None:
+                continue
+            grouped.setdefault(record.guild_id, []).append(record)
+        return grouped
+
+    def _runtime_status_payload(self, runtime_status: BotRuntimeStatus) -> dict[str, object]:
+        return {
+            "started_at": runtime_status.started_at,
+            "ready": runtime_status.ready,
+            "configured_guild_count": runtime_status.configured_guild_count,
+            "connected_guild_count": runtime_status.connected_guild_count,
+            "poll_in_progress": runtime_status.poll_in_progress,
+            "last_poll_started_at": runtime_status.last_poll_started_at,
+            "last_poll_finished_at": runtime_status.last_poll_finished_at,
+            "last_successful_poll_at": runtime_status.last_successful_poll_at,
+            "last_poll_error": runtime_status.last_poll_error,
+            "last_announcement_at": runtime_status.last_announcement_at,
+        }
+
+    def _announcement_payload(self, record: AnnouncementRecord) -> dict[str, object]:
+        return {
+            "id": record.id,
+            "scope_key": record.scope_key,
+            "guild_id": record.guild_id,
+            "short_name": record.short_name,
+            "manga_title": record.manga_title,
+            "chapter_title": record.chapter_title,
+            "chapter_url": record.chapter_url,
+            "thread_id": record.thread_id,
+            "is_test": record.is_test,
+            "created_at": record.created_at,
+        }
+
+    def _compute_health_level(self, runtime_status: BotRuntimeStatus) -> str:
+        if runtime_status.last_poll_error:
+            return "degraded"
+        if not runtime_status.ready:
+            return "degraded"
+        if runtime_status.configured_guild_count > 0 and runtime_status.connected_guild_count == 0:
+            return "degraded"
+        return "ok"
+
+    def _format_relative_timestamp(self, timestamp: str | None) -> str:
+        if not timestamp:
+            return "never"
+        try:
+            moment = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        except ValueError:
+            return timestamp
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        now = datetime.now(UTC)
+        delta_seconds = int((now - moment).total_seconds())
+        if delta_seconds < 60:
+            return "just now"
+        if delta_seconds < 3600:
+            return f"{delta_seconds // 60} min ago"
+        if delta_seconds < 86400:
+            return f"{delta_seconds // 3600} h ago"
+        return f"{delta_seconds // 86400} d ago"
+
+    def _format_absolute_timestamp(self, timestamp: str | None) -> str:
+        if not timestamp:
+            return "never"
+        return timestamp.replace("T", " ").replace("+00:00", " UTC")

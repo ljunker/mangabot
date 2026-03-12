@@ -14,6 +14,7 @@ from .bot_commands import register_app_commands
 from .config import ForumTagCatalog, ForumTagOption, GuildConfig, MangaEntry, Settings
 from .database import ConfigStore
 from .mangapill import Chapter, MangaFeed, MangapillClient
+from .models import BotRuntimeStatus
 from .state import StateStore
 from .web import WebInterface
 
@@ -38,6 +39,13 @@ class MangaBot(discord.Client):
         self._http_session: aiohttp.ClientSession | None = None
         self._web_interface: WebInterface | None = None
         self._commands_synced = False
+        self._started_at = self._iso_utc_now()
+        self._poll_in_progress = False
+        self._last_poll_started_at: str | None = None
+        self._last_poll_finished_at: str | None = None
+        self._last_successful_poll_at: str | None = None
+        self._last_poll_error: str | None = None
+        self._last_announcement_at: str | None = None
         register_app_commands(self)
 
     async def setup_hook(self) -> None:
@@ -55,6 +63,7 @@ class MangaBot(discord.Client):
                 self._config_store,
                 self._http_session,
                 get_bot_guild_ids=self.get_connected_guild_ids,
+                get_runtime_status=self.get_runtime_status,
                 list_forum_tags=self.list_forum_tags,
                 validate_forum_channel=self.validate_forum_channel_assignment,
                 send_test_announcement=self.send_test_announcement,
@@ -100,10 +109,18 @@ class MangaBot(discord.Client):
     async def _poll_forever(self) -> None:
         await self.wait_until_ready()
         while not self.is_closed():
+            self._poll_in_progress = True
+            self._last_poll_started_at = self._iso_utc_now()
             try:
                 await self._check_once()
+                self._last_successful_poll_at = self._iso_utc_now()
+                self._last_poll_error = None
             except Exception:
+                self._last_poll_error = "Polling cycle failed. Check application logs."
                 LOGGER.exception("Polling cycle failed.")
+            finally:
+                self._poll_in_progress = False
+                self._last_poll_finished_at = self._iso_utc_now()
             await asyncio.sleep(self._settings.poll_interval_seconds)
 
     async def _check_once(self) -> None:
@@ -217,6 +234,8 @@ class MangaBot(discord.Client):
                 chapter = Chapter(title="Test chapter", url=manga.url)
 
         await self._announce_chapter(
+            guild_config.scope_key,
+            guild_config.guild_id or forum_channel.guild.id,
             forum_channel,
             manga,
             manga_title=manga_title,
@@ -267,6 +286,8 @@ class MangaBot(discord.Client):
 
         for chapter in reversed(unseen):
             await self._announce_chapter(
+                scope_key,
+                forum_channel.guild.id,
                 forum_channel,
                 manga,
                 manga_title,
@@ -287,6 +308,8 @@ class MangaBot(discord.Client):
 
     async def _announce_chapter(
         self,
+        scope_key: str,
+        guild_id: int | None,
         forum_channel: discord.ForumChannel,
         manga: MangaEntry,
         manga_title: str,
@@ -316,13 +339,25 @@ class MangaBot(discord.Client):
         view.add_item(discord.ui.Button(label="Read Chapter", url=chapter.url))
         view.add_item(discord.ui.Button(label="Series Page", url=manga.url))
 
-        await forum_channel.create_thread(
+        thread_result = await forum_channel.create_thread(
             name=thread_name,
             content="Test post" if is_test else None,
             embed=embed,
             applied_tags=applied_tags,
             view=view,
         )
+        thread_id = self._extract_thread_id(thread_result)
+        self._config_store.record_announcement(
+            scope_key=scope_key,
+            guild_id=guild_id,
+            short_name=manga.short_name,
+            manga_title=manga_title,
+            chapter_title=chapter.title,
+            chapter_url=chapter.url,
+            thread_id=thread_id,
+            is_test=is_test,
+        )
+        self._last_announcement_at = self._iso_utc_now()
         LOGGER.info("Announced %s -> %s%s", manga.short_name, "TEST " if is_test else "", chapter.title)
 
     def _build_thread_name(self, short_name: str, chapter_title: str, *, is_test: bool = False) -> str:
@@ -380,6 +415,20 @@ class MangaBot(discord.Client):
 
     def get_connected_guild_ids(self) -> set[int]:
         return {guild.id for guild in self.guilds}
+
+    def get_runtime_status(self) -> BotRuntimeStatus:
+        return BotRuntimeStatus(
+            started_at=self._started_at,
+            ready=self.is_ready(),
+            configured_guild_count=len(self._config_store.list_guild_configs()),
+            connected_guild_count=len(self.guilds),
+            poll_in_progress=self._poll_in_progress,
+            last_poll_started_at=self._last_poll_started_at,
+            last_poll_finished_at=self._last_poll_finished_at,
+            last_successful_poll_at=self._last_successful_poll_at,
+            last_poll_error=self._last_poll_error,
+            last_announcement_at=self._last_announcement_at,
+        )
 
     async def _sync_app_commands(self) -> None:
         synced_guilds = 0
@@ -465,3 +514,17 @@ class MangaBot(discord.Client):
             if manga.short_name == normalized_short_name:
                 return manga
         raise ValueError(f"Unknown manga: {normalized_short_name}")
+
+    def _extract_thread_id(self, thread_result: object) -> int | None:
+        thread = getattr(thread_result, "thread", None)
+        if thread is None and isinstance(thread_result, discord.Thread):
+            thread = thread_result
+        if thread is None and isinstance(thread_result, tuple) and thread_result:
+            first = thread_result[0]
+            if isinstance(first, discord.Thread):
+                thread = first
+        thread_id = getattr(thread, "id", None)
+        return int(thread_id) if thread_id is not None else None
+
+    def _iso_utc_now(self) -> str:
+        return datetime.now(UTC).isoformat()
