@@ -193,7 +193,10 @@ The control panel only shows servers where your Discord user is the owner or has
 
 ### Publish to Docker Hub with GitHub Actions
 
-The repository includes a GitHub Actions workflow at [`docker-publish.yml`](/Users/lj/PycharmProjects/mangabot/.github/workflows/docker-publish.yml) that builds and pushes the image to Docker Hub on pushes to `main`, version tags like `v1.2.3`, or manual runs.
+The repository includes two GitHub Actions workflows:
+
+- [`docker-publish-latest.yml`](/Users/lj/PycharmProjects/mangabot/.github/workflows/docker-publish-latest.yml) builds and pushes only `latest` on pushes to `main`
+- [`docker-publish-version.yml`](/Users/lj/PycharmProjects/mangabot/.github/workflows/docker-publish-version.yml) builds and pushes only version tags on Git tags like `v1.2.3`
 
 Configure these repository settings in GitHub before using it:
 
@@ -201,7 +204,7 @@ Configure these repository settings in GitHub before using it:
 - Repository secret `DOCKERHUB_USERNAME`
 - Repository secret `DOCKERHUB_TOKEN`
 
-The workflow publishes multi-architecture images for `linux/amd64` and `linux/arm64`. On the default branch it pushes `latest` and a commit SHA tag; on version tags it also pushes the Git tag and semver tags.
+Both workflows publish multi-architecture images for `linux/amd64` and `linux/arm64`. The `main` workflow only pushes `latest`. The tag workflow pushes the Git tag and semver tags like `1.2.3` and `1.2`.
 
 ## Behavior
 

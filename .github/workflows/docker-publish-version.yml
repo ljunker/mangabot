@@ -1,9 +1,7 @@
-name: Publish Docker image
+name: Publish Docker version image
 
 on:
   push:
-    branches:
-      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -55,12 +53,11 @@ jobs:
         with:
           images: ${{ vars.DOCKERHUB_REPOSITORY }}
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=tag
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
 
-      - name: Build and push image
+      - name: Build and push version image
         uses: docker/build-push-action@v6
         with:
           context: .
