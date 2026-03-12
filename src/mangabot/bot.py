@@ -65,6 +65,7 @@ class MangaBot(discord.Client):
                 get_bot_guild_ids=self.get_connected_guild_ids,
                 get_runtime_status=self.get_runtime_status,
                 list_forum_tags=self.list_forum_tags,
+                validate_admin_channel=self.validate_admin_channel_assignment,
                 validate_forum_channel=self.validate_forum_channel_assignment,
                 send_test_announcement=self.send_test_announcement,
             )
@@ -115,9 +116,10 @@ class MangaBot(discord.Client):
                 await self._check_once()
                 self._last_successful_poll_at = self._iso_utc_now()
                 self._last_poll_error = None
-            except Exception:
-                self._last_poll_error = "Polling cycle failed. Check application logs."
+            except Exception as exc:
+                self._last_poll_error = f"Polling cycle failed: {exc}"
                 LOGGER.exception("Polling cycle failed.")
+                await self._notify_global_error(f"Polling cycle failed: {exc}")
             finally:
                 self._poll_in_progress = False
                 self._last_poll_finished_at = self._iso_utc_now()
@@ -127,16 +129,23 @@ class MangaBot(discord.Client):
         client = MangapillClient(self._require_http_session())
         feed_cache: dict[str, MangaFeed] = {}
         channel_cache: dict[int, discord.ForumChannel] = {}
+        admin_channel_cache: dict[int, discord.TextChannel] = {}
         guild_configs = [config for config in self._config_store.list_guild_configs() if config.mangas]
 
         for guild_config in guild_configs:
             try:
                 forum_channel = await self._get_forum_channel(guild_config, channel_cache)
-            except Exception:
+            except Exception as exc:
                 LOGGER.exception(
                     "Failed to resolve forum channel %s for scope '%s'.",
                     guild_config.forum_channel_id,
                     guild_config.scope_key,
+                )
+                await self._notify_guild_error(
+                    guild_config,
+                    "Forum channel error",
+                    f"Failed to resolve configured forum channel `{guild_config.forum_channel_id}`: {exc}",
+                    admin_channel_cache=admin_channel_cache,
                 )
                 continue
 
@@ -150,11 +159,17 @@ class MangaBot(discord.Client):
                         feed.chapters,
                         feed.manga_title,
                     )
-                except Exception:
+                except Exception as exc:
                     LOGGER.exception(
                         "Failed to process manga '%s' for scope '%s'.",
                         manga.short_name,
                         guild_config.scope_key,
+                    )
+                    await self._notify_guild_error(
+                        guild_config,
+                        f"Manga processing error: {manga.short_name}",
+                        f"Polling or posting failed for manga `{manga.short_name}`: {exc}",
+                        admin_channel_cache=admin_channel_cache,
                     )
 
     async def _get_forum_channel(
@@ -190,15 +205,27 @@ class MangaBot(discord.Client):
             scope_key=f"guild:{guild_id}",
             guild_id=guild_id,
             forum_channel_id=forum_channel_id,
+            admin_channel_id=None,
             mangas=[],
         )
         await self._get_forum_channel(guild_config, {})
+
+    async def validate_admin_channel_assignment(self, guild_id: int, admin_channel_id: int) -> None:
+        guild_config = GuildConfig(
+            scope_key=f"guild:{guild_id}",
+            guild_id=guild_id,
+            forum_channel_id=1,
+            admin_channel_id=admin_channel_id,
+            mangas=[],
+        )
+        await self._get_admin_channel(guild_config, {})
 
     async def list_forum_tags(self, guild_id: int, forum_channel_id: int) -> ForumTagCatalog:
         guild_config = GuildConfig(
             scope_key=f"guild:{guild_id}",
             guild_id=guild_id,
             forum_channel_id=forum_channel_id,
+            admin_channel_id=None,
             mangas=[],
         )
         forum_channel = await self._get_forum_channel(guild_config, {})
@@ -370,6 +397,43 @@ class MangaBot(discord.Client):
             raise RuntimeError("HTTP session was not initialized.")
         return self._http_session
 
+    async def _get_admin_channel(
+        self,
+        guild_config: GuildConfig,
+        channel_cache: dict[int, discord.TextChannel],
+    ) -> discord.TextChannel:
+        if guild_config.admin_channel_id is None:
+            raise ValueError("No admin channel configured for this guild.")
+
+        cached_channel = channel_cache.get(guild_config.admin_channel_id)
+        if cached_channel is not None:
+            return cached_channel
+
+        channel = self.get_channel(guild_config.admin_channel_id)
+        if channel is None:
+            channel = await self.fetch_channel(guild_config.admin_channel_id)
+
+        if not isinstance(channel, discord.TextChannel):
+            raise TypeError(
+                f"Configured admin channel {guild_config.admin_channel_id} is not a Discord text channel."
+            )
+
+        text_channel = cast(discord.TextChannel, channel)
+        if guild_config.guild_id is not None and text_channel.guild.id != guild_config.guild_id:
+            raise ValueError(
+                f"Configured admin channel {guild_config.admin_channel_id} belongs to guild "
+                f"{text_channel.guild.id}, expected {guild_config.guild_id}."
+            )
+
+        permissions = text_channel.permissions_for(text_channel.guild.me) if text_channel.guild.me is not None else None
+        if permissions is not None and not permissions.send_messages:
+            raise PermissionError(
+                f"Bot cannot send messages to configured admin channel {guild_config.admin_channel_id}."
+            )
+
+        channel_cache[guild_config.admin_channel_id] = text_channel
+        return text_channel
+
     def _resolve_forum_tags(
         self,
         forum_channel: discord.ForumChannel,
@@ -415,6 +479,47 @@ class MangaBot(discord.Client):
 
     def get_connected_guild_ids(self) -> set[int]:
         return {guild.id for guild in self.guilds}
+
+    async def _notify_guild_error(
+        self,
+        guild_config: GuildConfig,
+        title: str,
+        detail: str,
+        *,
+        admin_channel_cache: dict[int, discord.TextChannel] | None = None,
+    ) -> None:
+        if guild_config.admin_channel_id is None:
+            return
+        cache = admin_channel_cache if admin_channel_cache is not None else {}
+        try:
+            admin_channel = await self._get_admin_channel(guild_config, cache)
+            lines = [
+                f"**Mangabot error:** {title}",
+                f"Guild: `{guild_config.guild_id or guild_config.scope_key}`",
+                detail,
+            ]
+            message = "\n".join(lines)
+            await admin_channel.send(message[:2000])
+        except Exception:
+            LOGGER.exception(
+                "Failed to send admin error notification to channel %s for scope '%s'.",
+                guild_config.admin_channel_id,
+                guild_config.scope_key,
+            )
+
+    async def _notify_global_error(self, detail: str) -> None:
+        admin_channel_cache: dict[int, discord.TextChannel] = {}
+        seen_channel_ids: set[int] = set()
+        for guild_config in self._config_store.list_guild_configs():
+            if guild_config.admin_channel_id is None or guild_config.admin_channel_id in seen_channel_ids:
+                continue
+            seen_channel_ids.add(guild_config.admin_channel_id)
+            await self._notify_guild_error(
+                guild_config,
+                "Global polling error",
+                detail,
+                admin_channel_cache=admin_channel_cache,
+            )
 
     def get_runtime_status(self) -> BotRuntimeStatus:
         return BotRuntimeStatus(

@@ -1,6 +1,7 @@
 guilds:
   - guild_id: 123456789012345678
     forum_channel_id: 234567890123456789
+    admin_channel_id: 210987654321098765
     mangas:
       - short_name: one-piece
         url: https://mangapill.com/manga/2/one-piece

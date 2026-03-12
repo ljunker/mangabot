@@ -135,6 +135,7 @@ class WebInterface:
         get_bot_guild_ids: Callable[[], set[int]],
         get_runtime_status: Callable[[], BotRuntimeStatus],
         list_forum_tags: Callable[[int, int], Awaitable[ForumTagCatalog]],
+        validate_admin_channel: Callable[[int, int], Awaitable[None]],
         validate_forum_channel: Callable[[int, int], Awaitable[None]],
         send_test_announcement: Callable[[int], Awaitable[None]],
     ) -> None:
@@ -144,6 +145,7 @@ class WebInterface:
         self._get_bot_guild_ids = get_bot_guild_ids
         self._get_runtime_status = get_runtime_status
         self._list_forum_tags = list_forum_tags
+        self._validate_admin_channel = validate_admin_channel
         self._validate_forum_channel = validate_forum_channel
         self._send_test_announcement = send_test_announcement
         self._sessions = SessionStore(settings.session_secret)
@@ -325,11 +327,15 @@ class WebInterface:
         try:
             existing_config = self._config_store.get_guild_config(guild_id)
             forum_channel_id = self._parse_positive_int(form.get("forum_channel_id"), "forum_channel_id")
+            admin_channel_id = self._parse_optional_positive_int(form.get("admin_channel_id"), "admin_channel_id")
             bot_guild_ids = self._get_bot_guild_ids()
             bot_present = guild_id in bot_guild_ids
             if bot_present:
                 await self._validate_forum_channel(guild_id, forum_channel_id)
+                if admin_channel_id is not None:
+                    await self._validate_admin_channel(guild_id, admin_channel_id)
             self._config_store.upsert_guild_config(guild_id, forum_channel_id)
+            self._config_store.set_admin_channel_id(guild_id, admin_channel_id)
             message = "Guild settings saved."
             if existing_config is not None and existing_config.forum_channel_id != forum_channel_id:
                 message += " Existing manga tags were cleared because they belong to the previous channel."
@@ -665,6 +671,7 @@ class WebInterface:
     ) -> str:
         guild_id = self._parse_positive_int(guild["id"], "guild id")
         forum_channel_id = "" if config is None else str(config.forum_channel_id)
+        admin_channel_id = "" if config is None or config.admin_channel_id is None else str(config.admin_channel_id)
         invite_button = ""
         if not bot_present:
             invite_button = (
@@ -732,6 +739,10 @@ class WebInterface:
             <label>
               Forum channel ID
               <input type="text" name="forum_channel_id" value="{html.escape(forum_channel_id)}" placeholder="123456789012345678" required />
+            </label>
+            <label>
+              Admin channel ID
+              <input type="text" name="admin_channel_id" value="{html.escape(admin_channel_id)}" placeholder="optional text channel id" />
             </label>
             <div class="settings-actions">
               <button class="button" type="submit">Save server settings</button>
@@ -940,7 +951,7 @@ class WebInterface:
       form {{ margin: 0; }}
       .settings-form, .manga-form {{
         display: grid;
-        grid-template-columns: 1fr auto;
+        grid-template-columns: 1fr 1fr auto;
         gap: 14px;
         margin-top: 18px;
         align-items: end;
@@ -1300,6 +1311,11 @@ class WebInterface:
         if value <= 0:
             raise web.HTTPBadRequest(text=f"{field_name} must be greater than zero.")
         return value
+
+    def _parse_optional_positive_int(self, raw_value: object, field_name: str) -> int | None:
+        if raw_value in (None, ""):
+            return None
+        return self._parse_positive_int(raw_value, field_name)
 
     def _parse_positive_int_list(self, raw_values: list[object], field_name: str) -> list[int]:
         return [self._parse_positive_int(raw_value, field_name) for raw_value in raw_values]

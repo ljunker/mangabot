@@ -20,7 +20,7 @@ UV_LOCK_PROJECT_PATTERN = re.compile(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Bump the project version, commit the change, and create a git tag."
+        description="Bump the project version, amend the latest git commit, and create a git tag."
     )
     parser.add_argument(
         "target",
@@ -35,6 +35,11 @@ def main() -> int:
         "--tag-prefix",
         default="v",
         help="Prefix for the created git tag. Defaults to 'v'.",
+    )
+    parser.add_argument(
+        "--no-verify",
+        action="store_true",
+        help="Pass --no-verify to git commit --amend to skip commit hooks.",
     )
     args = parser.parse_args()
 
@@ -52,10 +57,10 @@ def main() -> int:
     ensure_tag_does_not_exist(tag_name)
     update_pyproject(next_version)
     update_uv_lock(next_version)
-    git_commit_and_tag(next_version, tag_name)
+    git_amend_and_tag(next_version, tag_name, no_verify=args.no_verify)
 
     print(f"Bumped version {current_version} -> {next_version}")
-    print(f"Created commit and tag {tag_name}")
+    print(f"Amended the latest commit and created tag {tag_name}")
     return 0
 
 
@@ -133,10 +138,32 @@ def update_uv_lock(next_version: str) -> None:
     UV_LOCK_PATH.write_text(updated, encoding="utf-8")
 
 
-def git_commit_and_tag(next_version: str, tag_name: str) -> None:
+def git_amend_and_tag(next_version: str, tag_name: str, *, no_verify: bool) -> None:
+    commit_message = build_amended_commit_message(next_version)
     run_git("add", str(PYPROJECT_PATH), str(UV_LOCK_PATH))
-    run_git("commit", "-m", f"Bump version to {next_version}")
+    commit_args = ["commit", "--amend", "-m", commit_message]
+    if no_verify:
+        commit_args.append("--no-verify")
+    run_git(*commit_args)
     run_git("tag", "-a", tag_name, "-m", f"Release {tag_name}")
+
+
+def build_amended_commit_message(next_version: str) -> str:
+    result = run_git("log", "-1", "--pretty=%B")
+    commit_message = result.stdout.strip()
+    if not commit_message:
+        raise RuntimeError("Could not read the latest commit message to amend it.")
+
+    updated_lines = [
+        line
+        for line in commit_message.splitlines()
+        if not line.startswith("Version bumped to ")
+    ]
+    updated_message = "\n".join(updated_lines).strip()
+    version_line = f"Version bumped to {next_version}."
+    if updated_message:
+        return f"{updated_message}\n\n{version_line}"
+    return version_line
 
 
 def run_git(*args: str) -> subprocess.CompletedProcess[str]:

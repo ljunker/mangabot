@@ -36,7 +36,7 @@ class ConfigStore:
     def list_guild_configs(self) -> list[GuildConfig]:
         rows = self._connection.execute(
             """
-            SELECT scope_key, guild_id, forum_channel_id
+            SELECT scope_key, guild_id, forum_channel_id, admin_channel_id
             FROM guild_configs
             ORDER BY COALESCE(guild_id, forum_channel_id), scope_key
             """
@@ -79,6 +79,7 @@ class ConfigStore:
                 scope_key=str(row["scope_key"]),
                 guild_id=int(row["guild_id"]) if row["guild_id"] is not None else None,
                 forum_channel_id=int(row["forum_channel_id"]),
+                admin_channel_id=int(row["admin_channel_id"]) if row["admin_channel_id"] is not None else None,
                 mangas=mangas_by_scope.get(str(row["scope_key"]), []),
             )
             for row in rows
@@ -98,14 +99,14 @@ class ConfigStore:
         with self._connection:
             self._connection.execute(
                 """
-                INSERT INTO guild_configs (scope_key, guild_id, forum_channel_id)
-                VALUES (?, ?, ?)
+                INSERT INTO guild_configs (scope_key, guild_id, forum_channel_id, admin_channel_id)
+                VALUES (?, ?, ?, COALESCE((SELECT admin_channel_id FROM guild_configs WHERE scope_key = ?), NULL))
                 ON CONFLICT(scope_key) DO UPDATE
                 SET guild_id = excluded.guild_id,
                     forum_channel_id = excluded.forum_channel_id,
                     updated_at = CURRENT_TIMESTAMP
                 """,
-                (scope_key, guild_id, forum_channel_id),
+                (scope_key, guild_id, forum_channel_id, scope_key),
             )
             if existing is not None and int(existing["forum_channel_id"]) != forum_channel_id:
                 self._connection.execute(
@@ -117,6 +118,21 @@ class ConfigStore:
         if guild_config is None:
             raise RuntimeError(f"Failed to load config for guild {guild_id}")
         return guild_config
+
+    def set_admin_channel_id(self, guild_id: int, admin_channel_id: int | None) -> None:
+        scope_key = self._scope_key_for_guild(guild_id)
+        if self.get_guild_config(guild_id) is None:
+            raise ValueError("Save the guild settings first so the bot knows which forum channel to use.")
+        with self._connection:
+            self._connection.execute(
+                """
+                UPDATE guild_configs
+                SET admin_channel_id = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE scope_key = ?
+                """,
+                (admin_channel_id, scope_key),
+            )
 
     def set_manga_forum_tag_ids(self, guild_id: int, short_name: str, forum_tag_ids: list[int]) -> None:
         scope_key = self._scope_key_for_guild(guild_id)
@@ -255,6 +271,7 @@ class ConfigStore:
                     scope_key TEXT PRIMARY KEY,
                     guild_id INTEGER,
                     forum_channel_id INTEGER NOT NULL,
+                    admin_channel_id INTEGER,
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
@@ -315,6 +332,14 @@ class ConfigStore:
                     ON announcement_history(guild_id, created_at DESC, id DESC);
                 """
             )
+            columns = {
+                str(row["name"])
+                for row in self._connection.execute("PRAGMA table_info(guild_configs)").fetchall()
+            }
+            if "admin_channel_id" not in columns:
+                self._connection.execute(
+                    "ALTER TABLE guild_configs ADD COLUMN admin_channel_id INTEGER"
+                )
             self._connection.execute(
                 """
                 INSERT INTO manga_forum_tags (scope_key, short_name, tag_id)
@@ -337,14 +362,20 @@ class ConfigStore:
         with self._connection:
             self._connection.execute(
                 """
-                INSERT INTO guild_configs (scope_key, guild_id, forum_channel_id)
-                VALUES (?, ?, ?)
+                INSERT INTO guild_configs (scope_key, guild_id, forum_channel_id, admin_channel_id)
+                VALUES (?, ?, ?, ?)
                 ON CONFLICT(scope_key) DO UPDATE
                 SET guild_id = excluded.guild_id,
                     forum_channel_id = excluded.forum_channel_id,
+                    admin_channel_id = excluded.admin_channel_id,
                     updated_at = CURRENT_TIMESTAMP
                 """,
-                (guild_config.scope_key, guild_config.guild_id, guild_config.forum_channel_id),
+                (
+                    guild_config.scope_key,
+                    guild_config.guild_id,
+                    guild_config.forum_channel_id,
+                    guild_config.admin_channel_id,
+                ),
             )
             for manga in guild_config.mangas:
                 self._connection.execute(

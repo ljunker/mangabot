@@ -28,6 +28,7 @@ Optional YAML bootstrap format:
 guilds:
   - guild_id: 123456789012345678
     forum_channel_id: 234567890123456789
+    admin_channel_id: 210987654321098765
     mangas:
       - short_name: one-piece
         url: https://mangapill.com/manga/2/one-piece
@@ -127,7 +128,7 @@ Add that same URL to the Discord developer portal as an allowed OAuth2 redirect 
 
 ## Release
 
-Use the release helper to bump the project version, commit the version change, and create a git tag in one step:
+Use the release helper to bump the project version, amend the latest commit, and create a git tag in one step:
 
 ```bash
 ./scripts/release_version.py patch
@@ -140,9 +141,12 @@ Examples:
 ```bash
 ./scripts/release_version.py minor
 ./scripts/release_version.py 1.0.0
+./scripts/release_version.py patch --no-verify
 ```
 
-By default the script requires a clean git worktree and creates tags with a `v` prefix such as `v0.3.0`.
+By default the script requires a clean git worktree, amends the latest commit message with a `Version bumped to X.Y.Z.` line, and creates tags with a `v` prefix such as `v0.3.0`.
+
+If your local commit hooks reject the amend for unrelated patterns in staged files, use `--no-verify` to skip commit hooks for that amend step.
 
 ## Docker
 
@@ -193,6 +197,7 @@ The web UI lets you:
 - invite the bot to a new server from the setup panel or from an individual server card
 - see the servers you are allowed to manage
 - set the forum channel ID per server
+- set an optional admin text channel per server for operational error messages
 - choose forum tags per manga from a multi-select in the server card
 - send a test post to verify the forum channel setup
 - add and remove manga subscriptions per server
@@ -207,6 +212,7 @@ The bot also syncs server-local slash commands under `/manga`:
 
 - `/manga list`
 - `/manga set-channel`
+- `/manga set-admin`
 - `/manga add-tag`
 - `/manga remove-tag`
 - `/manga add`
@@ -239,7 +245,9 @@ Both workflows publish multi-architecture images for `linux/amd64` and `linux/ar
 ## Discord setup notes
 
 - Each configured `forum_channel_id` must point to a Discord forum channel in the matching guild.
+- Optional `admin_channel_id` points to a normal Discord text channel where Mangabot can post operational errors.
 - Optional `forum_tag_ids` are stored per manga and applied to that manga's announcement threads.
 - The bot needs permission to view the channel and create posts/threads in every configured server.
+- If you configure an admin channel, the bot also needs permission to send messages there.
 - Invite the same bot to multiple Discord servers if you want one running instance to publish to all of them.
 - If your forum requires tags on every post, configure them per manga in the web UI or with `/manga add-tag`.

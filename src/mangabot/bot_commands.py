@@ -44,6 +44,7 @@ def register_app_commands(bot: MangaBot) -> None:
         )
         message = (
             f"Forum channel: <#{guild_config.forum_channel_id}>\n"
+            f"Admin channel: {f'<#{guild_config.admin_channel_id}>' if guild_config.admin_channel_id is not None else 'None'}\n"
             f"Mangas:\n{manga_lines}"
         )
         await bot._send_interaction_message(interaction, message)
@@ -93,6 +94,37 @@ def register_app_commands(bot: MangaBot) -> None:
         await bot._send_interaction_message(
             interaction,
             f"Saved manga `{short_name}` for this server.",
+        )
+
+    @manga_group.command(name="set-admin", description="Set the text channel for admin error notifications.")
+    @app_commands.describe(channel="Text channel where Mangabot should send operational errors.")
+    async def set_admin(
+        interaction: discord.Interaction,
+        channel: discord.TextChannel,
+    ) -> None:
+        if interaction.guild is None:
+            await bot._send_interaction_message(interaction, "This command can only be used in a server.")
+            return
+
+        await bot._ensure_manage_guild(interaction)
+        guild_config = bot._config_store.get_guild_config(interaction.guild.id)
+        if guild_config is None:
+            await bot._send_interaction_message(
+                interaction,
+                "Save the forum channel first with `/manga set-channel`.",
+            )
+            return
+
+        try:
+            await bot.validate_admin_channel_assignment(interaction.guild.id, channel.id)
+            bot._config_store.set_admin_channel_id(interaction.guild.id, channel.id)
+        except Exception as exc:
+            await bot._send_interaction_message(interaction, str(exc))
+            return
+
+        await bot._send_interaction_message(
+            interaction,
+            f"Admin error channel set to {channel.mention}.",
         )
 
     @manga_group.command(name="remove", description="Remove a manga feed from this server.")

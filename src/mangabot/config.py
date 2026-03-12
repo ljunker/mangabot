@@ -55,6 +55,7 @@ class GuildConfig:
     scope_key: str
     guild_id: int | None
     forum_channel_id: int
+    admin_channel_id: int | None
     mangas: list[MangaEntry]
 
 
@@ -111,6 +112,7 @@ def load_bootstrap_guild_configs(config_path: Path, legacy_forum_channel_id: int
             scope_key=f"channel:{legacy_forum_channel_id}",
             guild_id=None,
             forum_channel_id=legacy_forum_channel_id,
+            admin_channel_id=None,
             mangas=mangas,
         )
     ]
@@ -134,6 +136,11 @@ def _load_multi_guild_configs(payload: dict[object, object]) -> list[GuildConfig
             field_name="forum_channel_id",
             context=f"Guild #{index}",
         )
+        admin_channel_id = _read_optional_config_int(
+            raw_guild.get("admin_channel_id"),
+            field_name="admin_channel_id",
+            context=f"Guild #{index}",
+        )
         if guild_id in seen_guild_ids:
             raise ValueError(f"Duplicate guild_id: {guild_id}")
         if forum_channel_id in seen_channel_ids:
@@ -153,6 +160,7 @@ def _load_multi_guild_configs(payload: dict[object, object]) -> list[GuildConfig
                 scope_key=f"guild:{guild_id}",
                 guild_id=guild_id,
                 forum_channel_id=forum_channel_id,
+                admin_channel_id=admin_channel_id,
                 mangas=mangas,
             )
         )
@@ -285,6 +293,12 @@ def _read_config_int(value: object, *, field_name: str, context: str) -> int:
     if parsed <= 0:
         raise ValueError(f"{context} field '{field_name}' must be greater than zero.")
     return parsed
+
+
+def _read_optional_config_int(value: object, *, field_name: str, context: str) -> int | None:
+    if value in (None, ""):
+        return None
+    return _read_config_int(value, field_name=field_name, context=context)
 
 
 def validate_manga_entry(short_name: str, url: str) -> MangaEntry:
