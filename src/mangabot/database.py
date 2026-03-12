@@ -48,10 +48,29 @@ class ConfigStore:
             ORDER BY scope_key, short_name
             """
         ).fetchall()
+        tag_rows = self._connection.execute(
+            """
+            SELECT scope_key, short_name, tag_id
+            FROM manga_forum_tags
+            ORDER BY scope_key, short_name, tag_id
+            """
+        ).fetchall()
         mangas_by_scope: dict[str, list[MangaEntry]] = {}
+        tags_by_manga: dict[tuple[str, str], list[int]] = {}
+        for row in tag_rows:
+            tags_by_manga.setdefault(
+                (str(row["scope_key"]), str(row["short_name"])),
+                [],
+            ).append(int(row["tag_id"]))
         for row in manga_rows:
-            mangas_by_scope.setdefault(str(row["scope_key"]), []).append(
-                MangaEntry(short_name=str(row["short_name"]), url=str(row["url"]))
+            scope_key = str(row["scope_key"])
+            short_name = str(row["short_name"])
+            mangas_by_scope.setdefault(scope_key, []).append(
+                MangaEntry(
+                    short_name=short_name,
+                    url=str(row["url"]),
+                    forum_tag_ids=tags_by_manga.get((scope_key, short_name), []),
+                )
             )
 
         return [
@@ -71,6 +90,10 @@ class ConfigStore:
 
     def upsert_guild_config(self, guild_id: int, forum_channel_id: int) -> GuildConfig:
         scope_key = self._scope_key_for_guild(guild_id)
+        existing = self._connection.execute(
+            "SELECT forum_channel_id FROM guild_configs WHERE scope_key = ?",
+            (scope_key,),
+        ).fetchone()
         with self._connection:
             self._connection.execute(
                 """
@@ -83,11 +106,41 @@ class ConfigStore:
                 """,
                 (scope_key, guild_id, forum_channel_id),
             )
+            if existing is not None and int(existing["forum_channel_id"]) != forum_channel_id:
+                self._connection.execute(
+                    "DELETE FROM manga_forum_tags WHERE scope_key = ?",
+                    (scope_key,),
+                )
 
         guild_config = self.get_guild_config(guild_id)
         if guild_config is None:
             raise RuntimeError(f"Failed to load config for guild {guild_id}")
         return guild_config
+
+    def set_manga_forum_tag_ids(self, guild_id: int, short_name: str, forum_tag_ids: list[int]) -> None:
+        scope_key = self._scope_key_for_guild(guild_id)
+        guild_config = self.get_guild_config(guild_id)
+        if guild_config is None:
+            raise ValueError("Save the guild settings first so the bot knows which forum channel to use.")
+        if not any(manga.short_name == short_name for manga in guild_config.mangas):
+            raise ValueError(f"Unknown manga: {short_name}")
+
+        normalized_tag_ids = sorted(set(forum_tag_ids))
+        with self._connection:
+            self._connection.execute(
+                """
+                DELETE FROM manga_forum_tags
+                WHERE scope_key = ? AND short_name = ?
+                """,
+                (scope_key, short_name),
+            )
+            self._connection.executemany(
+                """
+                INSERT INTO manga_forum_tags (scope_key, short_name, tag_id)
+                VALUES (?, ?, ?)
+                """,
+                [(scope_key, short_name, tag_id) for tag_id in normalized_tag_ids],
+            )
 
     def add_manga(self, guild_id: int, short_name: str, url: str) -> None:
         manga = validate_manga_entry(short_name, url)
@@ -141,8 +194,44 @@ class ConfigStore:
                         REFERENCES guild_configs(scope_key)
                         ON DELETE CASCADE
                 );
+
+                CREATE TABLE IF NOT EXISTS guild_forum_tags (
+                    scope_key TEXT NOT NULL,
+                    tag_id INTEGER NOT NULL,
+                    PRIMARY KEY (scope_key, tag_id),
+                    FOREIGN KEY (scope_key)
+                        REFERENCES guild_configs(scope_key)
+                        ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS manga_forum_tags (
+                    scope_key TEXT NOT NULL,
+                    short_name TEXT NOT NULL,
+                    tag_id INTEGER NOT NULL,
+                    PRIMARY KEY (scope_key, short_name, tag_id),
+                    FOREIGN KEY (scope_key, short_name)
+                        REFERENCES manga_entries(scope_key, short_name)
+                        ON DELETE CASCADE
+                );
                 """
             )
+            self._connection.execute(
+                """
+                INSERT INTO manga_forum_tags (scope_key, short_name, tag_id)
+                SELECT m.scope_key, m.short_name, g.tag_id
+                FROM manga_entries AS m
+                JOIN guild_forum_tags AS g
+                  ON g.scope_key = m.scope_key
+                WHERE NOT EXISTS (
+                    SELECT 1
+                    FROM manga_forum_tags AS t
+                    WHERE t.scope_key = m.scope_key
+                      AND t.short_name = m.short_name
+                      AND t.tag_id = g.tag_id
+                )
+                """
+            )
+            self._connection.execute("DELETE FROM guild_forum_tags")
 
     def _upsert_scope(self, guild_config: GuildConfig) -> None:
         with self._connection:
@@ -167,6 +256,15 @@ class ConfigStore:
                     """,
                     (guild_config.scope_key, manga.short_name, manga.url),
                 )
+                for tag_id in sorted(set(manga.forum_tag_ids)):
+                    self._connection.execute(
+                        """
+                        INSERT INTO manga_forum_tags (scope_key, short_name, tag_id)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(scope_key, short_name, tag_id) DO NOTHING
+                        """,
+                        (guild_config.scope_key, manga.short_name, tag_id),
+                    )
 
     def _scope_key_for_guild(self, guild_id: int) -> str:
         return f"guild:{guild_id}"

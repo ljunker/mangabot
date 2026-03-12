@@ -12,7 +12,7 @@ from urllib.parse import quote, urlencode
 
 from aiohttp import ClientResponseError, ClientSession, web
 
-from .config import GuildConfig, WebSettings
+from .config import ForumTagCatalog, GuildConfig, MangaEntry, WebSettings
 from .database import ConfigStore
 
 COOKIE_NAME = "mangabot_session"
@@ -131,6 +131,7 @@ class WebInterface:
         http_session: ClientSession,
         *,
         get_bot_guild_ids: Callable[[], set[int]],
+        list_forum_tags: Callable[[int, int], Awaitable[ForumTagCatalog]],
         validate_forum_channel: Callable[[int, int], Awaitable[None]],
         send_test_announcement: Callable[[int], Awaitable[None]],
     ) -> None:
@@ -138,6 +139,7 @@ class WebInterface:
         self._config_store = config_store
         self._http_session = http_session
         self._get_bot_guild_ids = get_bot_guild_ids
+        self._list_forum_tags = list_forum_tags
         self._validate_forum_channel = validate_forum_channel
         self._send_test_announcement = send_test_announcement
         self._sessions = SessionStore(settings.session_secret)
@@ -156,6 +158,7 @@ class WebInterface:
                 web.post("/guilds/{guild_id}/settings", self._handle_update_settings),
                 web.post("/guilds/{guild_id}/test", self._handle_send_test),
                 web.post("/guilds/{guild_id}/mangas", self._handle_add_manga),
+                web.post("/guilds/{guild_id}/mangas/{short_name}/tags", self._handle_update_manga_tags),
                 web.post("/guilds/{guild_id}/mangas/{short_name}/delete", self._handle_delete_manga),
             ]
         )
@@ -209,18 +212,14 @@ class WebInterface:
             for guild in guilds
             if self._can_manage_guild(guild)
         ]
-        configs = {
-            config.guild_id: config
-            for config in self._config_store.list_guild_configs()
-            if config.guild_id is not None
-        }
-        bot_guild_ids = self._get_bot_guild_ids()
+        configs, bot_guild_ids, tag_catalogs = await self._load_dashboard_configs()
         return self._html_response(
             self._render_dashboard_page(
                 session=session,
                 manageable_guilds=manageable_guilds,
                 configs=configs,
                 bot_guild_ids=bot_guild_ids,
+                tag_catalogs=tag_catalogs,
                 message=message,
                 level=level,
             )
@@ -286,15 +285,19 @@ class WebInterface:
         self._require_csrf(session, form.get("csrf_token"))
 
         try:
+            existing_config = self._config_store.get_guild_config(guild_id)
             forum_channel_id = self._parse_positive_int(form.get("forum_channel_id"), "forum_channel_id")
             bot_guild_ids = self._get_bot_guild_ids()
-            if guild_id in bot_guild_ids:
+            bot_present = guild_id in bot_guild_ids
+            if bot_present:
                 await self._validate_forum_channel(guild_id, forum_channel_id)
-
             self._config_store.upsert_guild_config(guild_id, forum_channel_id)
             message = "Guild settings saved."
-            if guild_id not in bot_guild_ids:
+            if existing_config is not None and existing_config.forum_channel_id != forum_channel_id:
+                message += " Existing manga tags were cleared because they belong to the previous channel."
+            if not bot_present:
                 message += " Invite the bot to this server before announcements will work."
+                message += " Manga tags become configurable once the bot can read the forum."
             return await self._action_response(request, session, guild_id, message, "success")
         except web.HTTPException:
             raise
@@ -310,11 +313,51 @@ class WebInterface:
         url = str(form.get("url", "")).strip()
         try:
             self._config_store.add_manga(guild_id, short_name, url)
+            message = f"Saved manga '{short_name}'."
+            guild_config = self._config_store.get_guild_config(guild_id)
+            if guild_config is not None and guild_id in self._get_bot_guild_ids():
+                try:
+                    tag_catalog = await self._list_forum_tags(guild_id, guild_config.forum_channel_id)
+                except Exception:
+                    tag_catalog = None
+                if tag_catalog is not None and tag_catalog.requires_tag:
+                    message += " Set at least one forum tag for it before posting."
             return await self._action_response(
                 request,
                 session,
                 guild_id,
-                f"Saved manga '{short_name}'.",
+                message,
+                "success",
+            )
+        except web.HTTPException:
+            raise
+        except Exception as exc:
+            return await self._action_response(request, session, guild_id, str(exc), "error")
+
+    async def _handle_update_manga_tags(self, request: web.Request) -> web.StreamResponse:
+        session, guild_id = await self._require_guild_access(request)
+        form = await request.post()
+        self._require_csrf(session, form.get("csrf_token"))
+
+        short_name = request.match_info["short_name"]
+        try:
+            guild_config = self._config_store.get_guild_config(guild_id)
+            if guild_config is None:
+                raise web.HTTPBadRequest(text="Save the guild settings first so the bot knows which forum channel to use.")
+
+            tag_catalog = await self._list_forum_tags(guild_id, guild_config.forum_channel_id)
+            tag_ids = self._validate_selected_forum_tag_ids(
+                self._parse_positive_int_list(form.getall("forum_tag_ids", []), "forum_tag_ids"),
+                tag_catalog,
+            )
+            if not any(manga.short_name == short_name for manga in guild_config.mangas):
+                raise web.HTTPBadRequest(text=f"Unknown manga: {short_name}")
+            self._config_store.set_manga_forum_tag_ids(guild_id, short_name, tag_ids)
+            return await self._action_response(
+                request,
+                session,
+                guild_id,
+                f"Saved tags for manga '{short_name}'.",
                 "success",
             )
         except web.HTTPException:
@@ -454,6 +497,7 @@ class WebInterface:
         manageable_guilds: list[dict[str, object]],
         configs: dict[int, GuildConfig],
         bot_guild_ids: set[int],
+        tag_catalogs: dict[int, ForumTagCatalog],
         message: str,
         level: str,
     ) -> str:
@@ -469,6 +513,7 @@ class WebInterface:
                     guild=guild,
                     config=config,
                     bot_present=bot_present,
+                    tag_catalog=tag_catalogs.get(guild_id),
                     csrf_token=session.csrf_token,
                 )
             )
@@ -551,6 +596,7 @@ class WebInterface:
         guild: dict[str, object],
         config: GuildConfig | None,
         bot_present: bool,
+        tag_catalog: ForumTagCatalog | None,
         csrf_token: str,
     ) -> str:
         guild_id = self._parse_positive_int(guild["id"], "guild id")
@@ -563,6 +609,7 @@ class WebInterface:
             )
         manga_rows = ""
         if config and config.mangas:
+            available_tag_ids = {tag.id for tag in tag_catalog.tags} if tag_catalog is not None else set()
             manga_rows = "".join(
                 f"""
                 <li class="manga-row">
@@ -570,10 +617,20 @@ class WebInterface:
                     <strong>{html.escape(manga.short_name)}</strong><br />
                     <span class="muted">{html.escape(manga.url)}</span>
                   </div>
-                  <form method="post" action="/guilds/{guild_id}/mangas/{quote(manga.short_name, safe='')}/delete" data-async="true">
-                    <input type="hidden" name="csrf_token" value="{html.escape(csrf_token)}" />
-                    <button class="button secondary" type="submit">Remove</button>
-                  </form>
+                  <div class="manga-controls">
+                    {self._render_manga_tag_form(
+                        guild_id=guild_id,
+                        manga=manga,
+                        bot_present=bot_present,
+                        tag_catalog=tag_catalog,
+                        available_tag_ids=available_tag_ids,
+                        csrf_token=csrf_token,
+                    )}
+                    <form method="post" action="/guilds/{guild_id}/mangas/{quote(manga.short_name, safe='')}/delete" data-async="true">
+                      <input type="hidden" name="csrf_token" value="{html.escape(csrf_token)}" />
+                      <button class="button secondary" type="submit">Remove</button>
+                    </form>
+                  </div>
                 </li>
                 """
                 for manga in config.mangas
@@ -630,6 +687,60 @@ class WebInterface:
             <button class="button" type="submit">Add manga</button>
           </form>
         </section>
+        """
+
+    def _render_manga_tag_form(
+        self,
+        *,
+        guild_id: int,
+        manga: MangaEntry,
+        bot_present: bool,
+        tag_catalog: ForumTagCatalog | None,
+        available_tag_ids: set[int],
+        csrf_token: str,
+    ) -> str:
+        if not bot_present:
+            return '<p class="muted manga-tag-note">Invite the bot to load tags.</p>'
+        if tag_catalog is None:
+            return '<p class="muted manga-tag-note">Forum tags could not be loaded right now.</p>'
+        if not tag_catalog.tags:
+            return '<p class="muted manga-tag-note">This forum channel has no available tags.</p>'
+
+        missing_tag_ids = [str(tag_id) for tag_id in manga.forum_tag_ids if tag_id not in available_tag_ids]
+        missing_note = ""
+        if missing_tag_ids:
+            missing_note = (
+                '<p class="muted manga-tag-note">Missing saved tags: '
+                + html.escape(", ".join(missing_tag_ids))
+                + ".</p>"
+            )
+        required_note = (
+            '<p class="muted manga-tag-note">At least one tag is required for this manga.</p>'
+            if tag_catalog.requires_tag and not manga.forum_tag_ids
+            else ""
+        )
+        select_options = "".join(
+            f"""
+            <option value="{tag.id}" {"selected" if tag.id in set(manga.forum_tag_ids) else ""}>
+              {html.escape(tag.name)}
+            </option>
+            """
+            for tag in tag_catalog.tags
+        )
+        return f"""
+        <form class="manga-tag-form" method="post" action="/guilds/{guild_id}/mangas/{quote(manga.short_name, safe='')}/tags" data-async="true">
+          <input type="hidden" name="csrf_token" value="{html.escape(csrf_token)}" />
+          <label>
+            Tags
+            <select name="forum_tag_ids" multiple size="{min(max(len(tag_catalog.tags), 3), 6)}">
+              {select_options}
+            </select>
+          </label>
+          <p class="muted manga-tag-note">Ctrl/Cmd-click to select multiple tags.</p>
+          <button class="button secondary" type="submit">Save tags</button>
+          {required_note}
+          {missing_note}
+        </form>
         """
 
     def _render_page(self, *, title: str, body: str, message: str, level: str) -> str:
@@ -776,7 +887,7 @@ class WebInterface:
         display: block;
         font-size: 0.95rem;
       }}
-      input {{
+      input, select {{
         width: 100%;
         margin-top: 8px;
         padding: 11px 12px;
@@ -784,6 +895,9 @@ class WebInterface:
         border: 1px solid var(--border);
         background: white;
         font: inherit;
+      }}
+      select[multiple] {{
+        min-height: 120px;
       }}
       .manga-list {{ margin-top: 22px; }}
       ul {{
@@ -797,11 +911,25 @@ class WebInterface:
         display: flex;
         gap: 12px;
         justify-content: space-between;
-        align-items: center;
+        align-items: flex-start;
         padding: 14px;
         border-radius: 14px;
         background: white;
         border: 1px solid #eadfce;
+      }}
+      .manga-controls {{
+        display: flex;
+        gap: 12px;
+        align-items: flex-start;
+        justify-content: flex-end;
+        flex-wrap: wrap;
+      }}
+      .manga-tag-form {{
+        min-width: 260px;
+      }}
+      .manga-tag-note {{
+        max-width: 260px;
+        margin: 6px 0 0;
       }}
       .empty-state {{
         padding: 14px;
@@ -840,6 +968,13 @@ class WebInterface:
         .manga-row {{
           flex-direction: column;
           align-items: flex-start;
+        }}
+        .manga-controls {{
+          width: 100%;
+        }}
+        .manga-tag-form {{
+          min-width: 0;
+          width: 100%;
         }}
       }}
     </style>
@@ -954,7 +1089,7 @@ class WebInterface:
         if not self._is_partial_request(request):
             raise web.HTTPFound(self._message_url(message, level=level))
 
-        manageable_guilds, configs, bot_guild_ids = await self._load_dashboard_state(session)
+        manageable_guilds, configs, bot_guild_ids, tag_catalogs = await self._load_dashboard_state(session)
         guild = next(
             (
                 guild
@@ -970,6 +1105,7 @@ class WebInterface:
                 guild=guild,
                 config=configs.get(guild_id),
                 bot_present=guild_id in bot_guild_ids,
+                tag_catalog=tag_catalogs.get(guild_id),
                 csrf_token=session.csrf_token,
             )
 
@@ -989,15 +1125,28 @@ class WebInterface:
     async def _load_dashboard_state(
         self,
         session: SessionData,
-    ) -> tuple[list[dict[str, object]], dict[int, GuildConfig], set[int]]:
+    ) -> tuple[list[dict[str, object]], dict[int, GuildConfig], set[int], dict[int, ForumTagCatalog]]:
         guilds = await self._fetch_user_guilds(session)
         manageable_guilds = [guild for guild in guilds if self._can_manage_guild(guild)]
+        configs, bot_guild_ids, tag_catalogs = await self._load_dashboard_configs()
+        return manageable_guilds, configs, bot_guild_ids, tag_catalogs
+
+    async def _load_dashboard_configs(self) -> tuple[dict[int, GuildConfig], set[int], dict[int, ForumTagCatalog]]:
         configs = {
             config.guild_id: config
             for config in self._config_store.list_guild_configs()
             if config.guild_id is not None
         }
-        return manageable_guilds, configs, self._get_bot_guild_ids()
+        bot_guild_ids = self._get_bot_guild_ids()
+        tag_catalogs: dict[int, ForumTagCatalog] = {}
+        for guild_id, config in configs.items():
+            if guild_id not in bot_guild_ids:
+                continue
+            try:
+                tag_catalogs[guild_id] = await self._list_forum_tags(guild_id, config.forum_channel_id)
+            except Exception:
+                continue
+        return configs, bot_guild_ids, tag_catalogs
 
     def _render_flash(self, message: str, level: str, *, extra_class: str = "") -> str:
         if not message:
@@ -1037,6 +1186,23 @@ class WebInterface:
         if value <= 0:
             raise web.HTTPBadRequest(text=f"{field_name} must be greater than zero.")
         return value
+
+    def _parse_positive_int_list(self, raw_values: list[object], field_name: str) -> list[int]:
+        return [self._parse_positive_int(raw_value, field_name) for raw_value in raw_values]
+
+    def _validate_selected_forum_tag_ids(
+        self,
+        forum_tag_ids: list[int],
+        tag_catalog: ForumTagCatalog,
+    ) -> list[int]:
+        selected_tag_ids = sorted(set(forum_tag_ids))
+        available_tag_ids = {tag.id for tag in tag_catalog.tags}
+        invalid_tag_ids = [str(tag_id) for tag_id in selected_tag_ids if tag_id not in available_tag_ids]
+        if invalid_tag_ids:
+            raise web.HTTPBadRequest(text="Unknown forum tags: " + ", ".join(invalid_tag_ids))
+        if tag_catalog.requires_tag and not selected_tag_ids:
+            raise web.HTTPBadRequest(text="This forum channel requires at least one tag.")
+        return selected_tag_ids
 
     def _avatar_url(self, payload: dict[str, object]) -> str | None:
         avatar = payload.get("avatar")

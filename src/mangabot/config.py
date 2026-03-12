@@ -34,6 +34,20 @@ class Settings:
 class MangaEntry:
     short_name: str
     url: str
+    forum_tag_ids: list[int]
+
+
+@dataclass(frozen=True, slots=True)
+class ForumTagOption:
+    id: int
+    name: str
+    moderated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ForumTagCatalog:
+    tags: list[ForumTagOption]
+    requires_tag: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +139,15 @@ def _load_multi_guild_configs(payload: dict[object, object]) -> list[GuildConfig
         if forum_channel_id in seen_channel_ids:
             raise ValueError(f"Duplicate forum_channel_id: {forum_channel_id}")
 
-        mangas = _parse_manga_entries(raw_guild.get("mangas", []), context=f"Guild #{index}")
+        guild_default_tag_ids = _parse_forum_tag_ids(
+            raw_guild.get("forum_tag_ids", []),
+            context=f"Guild #{index}",
+        )
+        mangas = _parse_manga_entries(
+            raw_guild.get("mangas", []),
+            context=f"Guild #{index}",
+            default_forum_tag_ids=guild_default_tag_ids,
+        )
         guild_configs.append(
             GuildConfig(
                 scope_key=f"guild:{guild_id}",
@@ -152,10 +174,15 @@ def _load_manga_entries_from_payload(payload: object) -> list[MangaEntry]:
     else:
         raise ValueError("YAML config must be a list, a mapping with 'mangas', or a mapping with 'guilds'.")
 
-    return _parse_manga_entries(raw_entries, context="Config")
+    return _parse_manga_entries(raw_entries, context="Config", default_forum_tag_ids=[])
 
 
-def _parse_manga_entries(raw_entries: object, *, context: str) -> list[MangaEntry]:
+def _parse_manga_entries(
+    raw_entries: object,
+    *,
+    context: str,
+    default_forum_tag_ids: list[int],
+) -> list[MangaEntry]:
     if not isinstance(raw_entries, list):
         raise ValueError(f"{context} 'mangas' must be a list.")
 
@@ -167,6 +194,10 @@ def _parse_manga_entries(raw_entries: object, *, context: str) -> list[MangaEntr
 
         short_name = str(raw_entry.get("short_name", "")).strip()
         url = str(raw_entry.get("url", "")).strip()
+        forum_tag_ids = _parse_forum_tag_ids(
+            raw_entry.get("forum_tag_ids", default_forum_tag_ids),
+            context=f"{context} manga '{short_name or index}'",
+        )
         if not short_name:
             raise ValueError(f"{context} manga entry #{index} is missing 'short_name'.")
         if not url:
@@ -175,13 +206,36 @@ def _parse_manga_entries(raw_entries: object, *, context: str) -> list[MangaEntr
             raise ValueError(f"{context} has duplicate manga short_name: {short_name}")
 
         _validate_mangapill_url(url, short_name)
-        entries.append(MangaEntry(short_name=short_name, url=url))
+        entries.append(
+            MangaEntry(
+                short_name=short_name,
+                url=url,
+                forum_tag_ids=forum_tag_ids,
+            )
+        )
         seen_short_names.add(short_name)
 
     if not entries:
         raise ValueError(f"No manga entries found in {context.lower()}.")
 
     return entries
+
+
+def _parse_forum_tag_ids(raw_entries: object, *, context: str) -> list[int]:
+    if raw_entries in (None, ""):
+        return []
+    if not isinstance(raw_entries, list):
+        raise ValueError(f"{context} 'forum_tag_ids' must be a list.")
+
+    tag_ids: list[int] = []
+    seen_tag_ids: set[int] = set()
+    for index, raw_entry in enumerate(raw_entries, start=1):
+        tag_id = _read_config_int(raw_entry, field_name="forum_tag_ids", context=f"{context} tag #{index}")
+        if tag_id in seen_tag_ids:
+            raise ValueError(f"{context} has duplicate forum_tag_id: {tag_id}")
+        tag_ids.append(tag_id)
+        seen_tag_ids.add(tag_id)
+    return tag_ids
 
 
 def _read_positive_int(name: str, *, default: int) -> int:
@@ -242,7 +296,7 @@ def validate_manga_entry(short_name: str, url: str) -> MangaEntry:
         raise ValueError("url is required.")
 
     _validate_mangapill_url(normalized_url, normalized_short_name)
-    return MangaEntry(short_name=normalized_short_name, url=normalized_url)
+    return MangaEntry(short_name=normalized_short_name, url=normalized_url, forum_tag_ids=[])
 
 
 def _validate_mangapill_url(url: str, short_name: str) -> None:

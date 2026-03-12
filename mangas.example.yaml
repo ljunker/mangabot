@@ -4,6 +4,8 @@ guilds:
     mangas:
       - short_name: one-piece
         url: https://mangapill.com/manga/2/one-piece
+        forum_tag_ids:
+          - 345678901234567890
 
   - guild_id: 345678901234567890
     forum_channel_id: 456789012345678901

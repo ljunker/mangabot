@@ -31,6 +31,8 @@ guilds:
     mangas:
       - short_name: one-piece
         url: https://mangapill.com/manga/2/one-piece
+        forum_tag_ids:
+          - 345678901234567890
 
   - guild_id: 345678901234567890
     forum_channel_id: 456789012345678901
@@ -39,7 +41,7 @@ guilds:
         url: https://mangapill.com/manga/4596/kagurabachi
 ```
 
-The legacy single-guild format with a top-level `mangas:` list still works if `DISCORD_FORUM_CHANNEL_ID` is set, but new setups should use `guilds:`.
+The legacy single-guild format with a top-level `mangas:` list still works if `DISCORD_FORUM_CHANNEL_ID` is set, but new setups should use `guilds:`. Older YAML files with guild-level `forum_tag_ids` are still accepted as a bootstrap default and get copied onto each manga entry.
 
 ## Run
 
@@ -186,6 +188,7 @@ The web UI lets you:
 - invite the bot to a new server from the setup panel or from an individual server card
 - see the servers you are allowed to manage
 - set the forum channel ID per server
+- choose forum tags per manga from a multi-select in the server card
 - send a test post to verify the forum channel setup
 - add and remove manga subscriptions per server
 
@@ -197,6 +200,8 @@ The bot also syncs server-local slash commands under `/manga`:
 
 - `/manga list`
 - `/manga set-channel`
+- `/manga add-tag`
+- `/manga remove-tag`
 - `/manga add`
 - `/manga remove`
 - `/manga test`
@@ -227,6 +232,7 @@ Both workflows publish multi-architecture images for `linux/amd64` and `linux/ar
 ## Discord setup notes
 
 - Each configured `forum_channel_id` must point to a Discord forum channel in the matching guild.
+- Optional `forum_tag_ids` are stored per manga and applied to that manga's announcement threads.
 - The bot needs permission to view the channel and create posts/threads in every configured server.
 - Invite the same bot to multiple Discord servers if you want one running instance to publish to all of them.
-- If your forum requires tags on every post, you will need to either disable that requirement or extend the bot to apply tags.
+- If your forum requires tags on every post, configure them per manga in the web UI or with `/manga add-tag`.
