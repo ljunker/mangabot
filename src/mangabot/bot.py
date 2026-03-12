@@ -130,6 +130,7 @@ class MangaBot(discord.Client):
     async def _check_once(self) -> None:
         client = MangapillClient(self._require_http_session())
         feed_cache: dict[str, MangaFeed] = {}
+        chapter_image_cache: dict[str, str | None] = {}
         channel_cache: dict[int, discord.ForumChannel] = {}
         admin_channel_cache: dict[int, discord.TextChannel] = {}
         guild_configs = [config for config in self._config_store.list_guild_configs() if config.mangas]
@@ -155,12 +156,14 @@ class MangaBot(discord.Client):
                 try:
                     feed = await self._fetch_feed(client, manga, feed_cache)
                     await self._process_feed(
+                        client,
                         guild_config.scope_key,
                         forum_channel,
                         manga,
                         feed.chapters,
                         feed.manga_title,
                         feed.cover_image_url,
+                        chapter_image_cache,
                     )
                 except Exception as exc:
                     LOGGER.exception(
@@ -246,17 +249,20 @@ class MangaBot(discord.Client):
             raise ValueError("Save the guild settings first so the bot knows which forum channel to use.")
 
         forum_channel = await self._get_forum_channel(guild_config, {})
+        client = MangapillClient(self._require_http_session())
         manga_title = "Test Manga"
         cover_image_url: str | None = None
+        chapter_image_url: str | None = None
         manga = MangaEntry(short_name="test", url="https://mangapill.com", forum_tag_ids=[])
         chapter = Chapter(title="Test chapter", url=manga.url)
         if guild_config.mangas:
             manga = guild_config.mangas[0]
             try:
-                feed = await self._fetch_feed(MangapillClient(self._require_http_session()), manga, {})
+                feed = await self._fetch_feed(client, manga, {})
                 manga_title = feed.manga_title
                 cover_image_url = feed.cover_image_url
                 chapter = feed.chapters[0]
+                chapter_image_url = await self._fetch_chapter_image_url(client, chapter, {})
             except Exception:
                 LOGGER.exception(
                     "Failed to fetch live manga data for test announcement in guild %s; using fallback preview.",
@@ -271,6 +277,7 @@ class MangaBot(discord.Client):
             forum_channel,
             manga,
             manga_title=manga_title,
+            chapter_image_url=chapter_image_url,
             cover_image_url=cover_image_url,
             chapter=chapter,
             is_test=True,
@@ -294,12 +301,14 @@ class MangaBot(discord.Client):
 
     async def _process_feed(
         self,
+        client: MangapillClient,
         scope_key: str,
         forum_channel: discord.ForumChannel,
         manga: MangaEntry,
         chapters: list[Chapter],
         manga_title: str,
         cover_image_url: str | None,
+        chapter_image_cache: dict[str, str | None],
     ) -> None:
         latest = chapters[0]
         last_seen = self._state_store.get_last_seen(scope_key, manga.short_name)
@@ -319,16 +328,33 @@ class MangaBot(discord.Client):
             return
 
         for chapter in reversed(unseen):
+            chapter_image_url = await self._fetch_chapter_image_url(client, chapter, chapter_image_cache)
             await self._announce_chapter(
                 scope_key,
                 forum_channel.guild.id,
                 forum_channel,
                 manga,
                 manga_title,
+                chapter_image_url,
                 cover_image_url,
                 chapter,
             )
             self._state_store.set_last_seen(scope_key, manga.short_name, chapter.url)
+
+    async def _fetch_chapter_image_url(
+        self,
+        client: MangapillClient,
+        chapter: Chapter,
+        chapter_image_cache: dict[str, str | None],
+    ) -> str | None:
+        cache_key = chapter.url.rstrip("/")
+        cached_image_url = chapter_image_cache.get(cache_key)
+        if cache_key in chapter_image_cache:
+            return cached_image_url
+
+        image_url = await client.fetch_chapter_image_url(chapter)
+        chapter_image_cache[cache_key] = image_url
+        return image_url
 
     def _collect_unseen_chapters(self, chapters: list[Chapter], last_seen: str) -> list[Chapter]:
         unseen: list[Chapter] = []
@@ -348,6 +374,7 @@ class MangaBot(discord.Client):
         forum_channel: discord.ForumChannel,
         manga: MangaEntry,
         manga_title: str,
+        chapter_image_url: str | None,
         cover_image_url: str | None,
         chapter: Chapter,
         *,
@@ -355,7 +382,12 @@ class MangaBot(discord.Client):
     ) -> None:
         thread_name = self._build_thread_name(manga.short_name, chapter.title, is_test=is_test)
         applied_tags = self._resolve_forum_tags(forum_channel, manga.forum_tag_ids)
-        cover_file = await self._build_cover_file(cover_image_url, referer_url=manga.url)
+        image_file = await self._build_post_image_file(
+            chapter_image_url=chapter_image_url,
+            chapter=chapter,
+            cover_image_url=cover_image_url,
+            manga=manga,
+        )
         embed = discord.Embed(
             title=f"{'TEST | ' if is_test else ''}{manga_title}",
             url=chapter.url,
@@ -370,8 +402,8 @@ class MangaBot(discord.Client):
         embed.add_field(name="Chapter", value=chapter.title, inline=False)
         embed.add_field(name="Read", value=f"[Open chapter]({chapter.url})", inline=True)
         embed.add_field(name="Series", value=f"[Series page]({manga.url})", inline=True)
-        if cover_file is not None:
-            embed.set_image(url=f"attachment://{cover_file.filename}")
+        if image_file is not None:
+            embed.set_image(url=f"attachment://{image_file.filename}")
         embed.set_footer(text="Mangabot test post" if is_test else "Mangabot")
 
         view = discord.ui.View()
@@ -382,7 +414,7 @@ class MangaBot(discord.Client):
             name=thread_name,
             content="Test post" if is_test else None,
             embed=embed,
-            file=cover_file if cover_file is not None else discord.utils.MISSING,
+            file=image_file if image_file is not None else discord.utils.MISSING,
             applied_tags=applied_tags,
             view=view,
         )
@@ -410,18 +442,31 @@ class MangaBot(discord.Client):
             raise RuntimeError("HTTP session was not initialized.")
         return self._http_session
 
-    async def _build_cover_file(
+    async def _build_post_image_file(
         self,
+        chapter_image_url: str | None,
+        *,
+        chapter: Chapter,
         cover_image_url: str | None,
+        manga: MangaEntry,
+    ) -> discord.File | None:
+        image_file = await self._build_image_file(chapter_image_url, referer_url=chapter.url)
+        if image_file is not None:
+            return image_file
+        return await self._build_image_file(cover_image_url, referer_url=manga.url)
+
+    async def _build_image_file(
+        self,
+        image_url: str | None,
         *,
         referer_url: str,
     ) -> discord.File | None:
-        if not cover_image_url:
+        if not image_url:
             return None
 
         try:
             async with self._require_http_session().get(
-                cover_image_url,
+                image_url,
                 headers={
                     "Referer": referer_url,
                     "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
@@ -431,13 +476,13 @@ class MangaBot(discord.Client):
                 payload = await response.read()
                 content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
         except Exception:
-            LOGGER.exception("Failed to download cover image from %s.", cover_image_url)
+            LOGGER.exception("Failed to download post image from %s.", image_url)
             return None
 
         if not payload:
             return None
 
-        filename = f"cover{self._guess_cover_extension(cover_image_url, content_type)}"
+        filename = f"cover{self._guess_cover_extension(image_url, content_type)}"
         return discord.File(io.BytesIO(payload), filename=filename)
 
     def _guess_cover_extension(self, cover_image_url: str, content_type: str) -> str:

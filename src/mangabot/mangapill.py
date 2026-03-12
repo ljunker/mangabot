@@ -40,6 +40,14 @@ class MangapillClient:
 
         return MangaFeed(manga_title=manga_title, cover_image_url=cover_image_url, chapters=chapters)
 
+    async def fetch_chapter_image_url(self, chapter: Chapter) -> str | None:
+        async with self._session.get(chapter.url) as response:
+            response.raise_for_status()
+            html = await response.text()
+
+        soup = BeautifulSoup(html, "html.parser")
+        return self._extract_chapter_image_url(soup, chapter.url)
+
     def _extract_manga_title(self, soup: BeautifulSoup, entry: MangaEntry) -> str:
         header = soup.find("h1")
         if header:
@@ -85,6 +93,22 @@ class MangapillClient:
             (".container img.img-fluid", "src"),
             ("img.object-cover", "src"),
             ("img.rounded", "src"),
+        ):
+            element = soup.select_one(selector)
+            if element is None:
+                continue
+            raw_url = str(element.get(attribute, "")).strip()
+            if not raw_url:
+                continue
+            return urljoin(page_url, raw_url)
+        return None
+
+    def _extract_chapter_image_url(self, soup: BeautifulSoup, page_url: str) -> str | None:
+        for selector, attribute in (
+            ("img.js-page", "data-src"),
+            ("img.js-page", "src"),
+            ("chapter-page img[data-src]", "data-src"),
+            ("chapter-page img[src]", "src"),
         ):
             element = soup.select_one(selector)
             if element is None:
