@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True, slots=True)
-class AnnouncementRecord:
+class AnnouncementRecord:  # pylint: disable=too-many-instance-attributes
     id: int
     scope_key: str
     guild_id: int | None
@@ -18,7 +18,7 @@ class AnnouncementRecord:
 
 
 @dataclass(frozen=True, slots=True)
-class BotRuntimeStatus:
+class BotRuntimeStatus:  # pylint: disable=too-many-instance-attributes
     started_at: str
     ready: bool
     configured_guild_count: int

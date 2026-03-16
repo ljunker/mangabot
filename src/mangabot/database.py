@@ -183,7 +183,7 @@ class ConfigStore:
                 (scope_key, short_name),
             )
 
-    def record_announcement(
+    def record_announcement(  # pylint: disable=too-many-arguments
         self,
         *,
         scope_key: str,

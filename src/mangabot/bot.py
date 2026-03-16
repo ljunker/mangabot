@@ -23,7 +23,7 @@ from .web import WebInterface
 LOGGER = logging.getLogger("mangabot")
 
 
-class MangaBot(discord.Client):
+class MangaBot(discord.Client):  # pylint: disable=too-many-instance-attributes
     def __init__(
         self,
         settings: Settings,
@@ -118,7 +118,7 @@ class MangaBot(discord.Client):
                 await self._check_once()
                 self._last_successful_poll_at = self._iso_utc_now()
                 self._last_poll_error = None
-            except Exception as exc:
+            except Exception as exc:  # pylint: disable=broad-exception-caught
                 self._last_poll_error = f"Polling cycle failed: {exc}"
                 LOGGER.exception("Polling cycle failed.")
                 await self._notify_global_error(f"Polling cycle failed: {exc}")
@@ -138,7 +138,7 @@ class MangaBot(discord.Client):
         for guild_config in guild_configs:
             try:
                 forum_channel = await self._get_forum_channel(guild_config, channel_cache)
-            except Exception as exc:
+            except Exception as exc:  # pylint: disable=broad-exception-caught
                 LOGGER.exception(
                     "Failed to resolve forum channel %s for scope '%s'.",
                     guild_config.forum_channel_id,
@@ -165,7 +165,7 @@ class MangaBot(discord.Client):
                         feed.cover_image_url,
                         chapter_image_cache,
                     )
-                except Exception as exc:
+                except Exception as exc:  # pylint: disable=broad-exception-caught
                     LOGGER.exception(
                         "Failed to process manga '%s' for scope '%s'.",
                         manga.short_name,
@@ -263,7 +263,7 @@ class MangaBot(discord.Client):
                 cover_image_url = feed.cover_image_url
                 chapter = feed.chapters[0]
                 chapter_image_url = await self._fetch_chapter_image_url(client, chapter, {})
-            except Exception:
+            except Exception:  # pylint: disable=broad-exception-caught
                 LOGGER.exception(
                     "Failed to fetch live manga data for test announcement in guild %s; using fallback preview.",
                     guild_id,
@@ -299,6 +299,9 @@ class MangaBot(discord.Client):
         feed_cache[cache_key] = feed
         return feed
 
+    # Pylint counts each feed attribute and cache separately here, but this helper
+    # is intentionally shaped around one poll cycle.
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
     async def _process_feed(
         self,
         client: MangapillClient,
@@ -367,7 +370,7 @@ class MangaBot(discord.Client):
         # chapter to avoid spamming an entire catalog after state drift or a config reset.
         return chapters[:1]
 
-    async def _announce_chapter(
+    async def _announce_chapter(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
         self,
         scope_key: str,
         guild_id: int | None,
@@ -450,6 +453,9 @@ class MangaBot(discord.Client):
         cover_image_url: str | None,
         manga: MangaEntry,
     ) -> discord.File | None:
+        if chapter_image_url is None and cover_image_url is None:
+            return None
+
         image_file = await self._build_image_file(chapter_image_url, referer_url=chapter.url)
         if image_file is not None:
             return image_file
@@ -475,7 +481,7 @@ class MangaBot(discord.Client):
                 response.raise_for_status()
                 payload = await response.read()
                 content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
-        except Exception:
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             LOGGER.exception("Failed to download post image from %s.", image_url)
             return None
 
@@ -584,6 +590,43 @@ class MangaBot(discord.Client):
     def get_connected_guild_ids(self) -> set[int]:
         return {guild.id for guild in self.guilds}
 
+    @property
+    def config_store(self) -> ConfigStore:
+        return self._config_store
+
+    async def ensure_manage_guild(self, interaction: discord.Interaction) -> None:
+        await self._ensure_manage_guild(interaction)
+
+    async def send_interaction_message(self, interaction: discord.Interaction, content: str) -> None:
+        await self._send_interaction_message(interaction, content)
+
+    async def get_forum_channel(self, guild_config: GuildConfig) -> discord.ForumChannel:
+        return await self._get_forum_channel(guild_config, {})
+
+    def format_forum_tag_names(
+        self,
+        forum_channel: discord.ForumChannel,
+        forum_tag_ids: list[int],
+    ) -> str:
+        return self._format_forum_tag_names(forum_channel, forum_tag_ids)
+
+    def match_forum_tags_by_name(
+        self,
+        forum_channel: discord.ForumChannel,
+        raw_tag_names: list[str | None],
+    ) -> list[discord.ForumTag]:
+        return self._match_forum_tags_by_name(forum_channel, raw_tag_names)
+
+    async def autocomplete_forum_tags(
+        self,
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[str]]:
+        return await self._autocomplete_forum_tags(interaction, current)
+
+    def get_manga_entry(self, guild_config: GuildConfig, short_name: str) -> MangaEntry:
+        return self._get_manga_entry(guild_config, short_name)
+
     async def _notify_guild_error(
         self,
         guild_config: GuildConfig,
@@ -604,7 +647,7 @@ class MangaBot(discord.Client):
             ]
             message = "\n".join(lines)
             await admin_channel.send(message[:2000])
-        except Exception:
+        except Exception:  # pylint: disable=broad-exception-caught
             LOGGER.exception(
                 "Failed to send admin error notification to channel %s for scope '%s'.",
                 guild_config.admin_channel_id,
@@ -707,7 +750,7 @@ class MangaBot(discord.Client):
 
         try:
             forum_channel = await self._get_forum_channel(guild_config, {})
-        except Exception:
+        except (discord.HTTPException, PermissionError, TypeError, ValueError, RuntimeError):
             return []
 
         current_name = current.strip().casefold()

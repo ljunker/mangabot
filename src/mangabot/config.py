@@ -19,7 +19,7 @@ class WebSettings:
 
 
 @dataclass(frozen=True, slots=True)
-class Settings:
+class Settings:  # pylint: disable=too-many-instance-attributes
     discord_token: str
     legacy_forum_channel_id: int | None
     manga_config_path: Path

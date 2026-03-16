@@ -7,12 +7,13 @@ import discord
 from discord import app_commands
 
 LOGGER = logging.getLogger("mangabot")
+COMMAND_ERRORS = (ValueError, TypeError, PermissionError, RuntimeError, discord.HTTPException)
 
 if TYPE_CHECKING:
     from .bot import MangaBot
 
 
-def register_app_commands(bot: MangaBot) -> None:
+def register_app_commands(bot: MangaBot) -> None:  # pylint: disable=too-many-statements
     manga_group = app_commands.Group(
         name="manga",
         description="Manage manga bot configuration for this server.",
@@ -21,22 +22,22 @@ def register_app_commands(bot: MangaBot) -> None:
     @manga_group.command(name="list", description="Show the current manga configuration for this server.")
     async def list_config(interaction: discord.Interaction) -> None:
         if interaction.guild is None:
-            await bot._send_interaction_message(interaction, "This command can only be used in a server.")
+            await bot.send_interaction_message(interaction, "This command can only be used in a server.")
             return
 
-        guild_config = bot._config_store.get_guild_config(interaction.guild.id)
+        guild_config = bot.config_store.get_guild_config(interaction.guild.id)
         if guild_config is None:
-            await bot._send_interaction_message(
+            await bot.send_interaction_message(
                 interaction,
                 "No configuration yet. Set a forum channel first with `/manga set-channel`.",
             )
             return
 
-        forum_channel = await bot._get_forum_channel(guild_config, {})
+        forum_channel = await bot.get_forum_channel(guild_config)
         manga_lines = (
             "\n".join(
                 f"- `{manga.short_name}` -> {manga.url}"
-                f" | tags: {bot._format_forum_tag_names(forum_channel, manga.forum_tag_ids)}"
+                f" | tags: {bot.format_forum_tag_names(forum_channel, manga.forum_tag_ids)}"
                 for manga in guild_config.mangas
             )
             if guild_config.mangas
@@ -47,7 +48,7 @@ def register_app_commands(bot: MangaBot) -> None:
             f"Admin channel: {f'<#{guild_config.admin_channel_id}>' if guild_config.admin_channel_id is not None else 'None'}\n"
             f"Mangas:\n{manga_lines}"
         )
-        await bot._send_interaction_message(interaction, message)
+        await bot.send_interaction_message(interaction, message)
 
     @manga_group.command(name="set-channel", description="Set the forum channel used for announcements.")
     @app_commands.describe(channel="The Discord forum channel where new chapter posts should be created.")
@@ -56,16 +57,16 @@ def register_app_commands(bot: MangaBot) -> None:
         channel: discord.ForumChannel,
     ) -> None:
         if interaction.guild is None:
-            await bot._send_interaction_message(interaction, "This command can only be used in a server.")
+            await bot.send_interaction_message(interaction, "This command can only be used in a server.")
             return
 
-        await bot._ensure_manage_guild(interaction)
+        await bot.ensure_manage_guild(interaction)
         try:
-            existing_config = bot._config_store.get_guild_config(interaction.guild.id)
+            existing_config = bot.config_store.get_guild_config(interaction.guild.id)
             await bot.validate_forum_channel_assignment(interaction.guild.id, channel.id)
-            bot._config_store.upsert_guild_config(interaction.guild.id, channel.id)
-        except Exception as exc:
-            await bot._send_interaction_message(interaction, str(exc))
+            bot.config_store.upsert_guild_config(interaction.guild.id, channel.id)
+        except COMMAND_ERRORS as exc:
+            await bot.send_interaction_message(interaction, str(exc))
             return
 
         message = f"Forum channel set to {channel.mention}."
@@ -75,23 +76,23 @@ def register_app_commands(bot: MangaBot) -> None:
             and any(manga.forum_tag_ids for manga in existing_config.mangas)
         ):
             message += " Existing manga tags were cleared because they belong to the previous channel."
-        await bot._send_interaction_message(interaction, message)
+        await bot.send_interaction_message(interaction, message)
 
     @manga_group.command(name="add", description="Add or update a manga feed for this server.")
     @app_commands.describe(short_name="Short identifier, for example one-piece.", url="Mangapill series URL.")
     async def add_manga(interaction: discord.Interaction, short_name: str, url: str) -> None:
         if interaction.guild is None:
-            await bot._send_interaction_message(interaction, "This command can only be used in a server.")
+            await bot.send_interaction_message(interaction, "This command can only be used in a server.")
             return
 
-        await bot._ensure_manage_guild(interaction)
+        await bot.ensure_manage_guild(interaction)
         try:
-            bot._config_store.add_manga(interaction.guild.id, short_name, url)
-        except Exception as exc:
-            await bot._send_interaction_message(interaction, str(exc))
+            bot.config_store.add_manga(interaction.guild.id, short_name, url)
+        except COMMAND_ERRORS as exc:
+            await bot.send_interaction_message(interaction, str(exc))
             return
 
-        await bot._send_interaction_message(
+        await bot.send_interaction_message(
             interaction,
             f"Saved manga `{short_name}` for this server.",
         )
@@ -103,13 +104,13 @@ def register_app_commands(bot: MangaBot) -> None:
         channel: discord.TextChannel,
     ) -> None:
         if interaction.guild is None:
-            await bot._send_interaction_message(interaction, "This command can only be used in a server.")
+            await bot.send_interaction_message(interaction, "This command can only be used in a server.")
             return
 
-        await bot._ensure_manage_guild(interaction)
-        guild_config = bot._config_store.get_guild_config(interaction.guild.id)
+        await bot.ensure_manage_guild(interaction)
+        guild_config = bot.config_store.get_guild_config(interaction.guild.id)
         if guild_config is None:
-            await bot._send_interaction_message(
+            await bot.send_interaction_message(
                 interaction,
                 "Save the forum channel first with `/manga set-channel`.",
             )
@@ -117,12 +118,12 @@ def register_app_commands(bot: MangaBot) -> None:
 
         try:
             await bot.validate_admin_channel_assignment(interaction.guild.id, channel.id)
-            bot._config_store.set_admin_channel_id(interaction.guild.id, channel.id)
-        except Exception as exc:
-            await bot._send_interaction_message(interaction, str(exc))
+            bot.config_store.set_admin_channel_id(interaction.guild.id, channel.id)
+        except COMMAND_ERRORS as exc:
+            await bot.send_interaction_message(interaction, str(exc))
             return
 
-        await bot._send_interaction_message(
+        await bot.send_interaction_message(
             interaction,
             f"Admin error channel set to {channel.mention}.",
         )
@@ -131,12 +132,12 @@ def register_app_commands(bot: MangaBot) -> None:
     @app_commands.describe(short_name="Short identifier of the manga to remove.")
     async def remove_manga(interaction: discord.Interaction, short_name: str) -> None:
         if interaction.guild is None:
-            await bot._send_interaction_message(interaction, "This command can only be used in a server.")
+            await bot.send_interaction_message(interaction, "This command can only be used in a server.")
             return
 
-        await bot._ensure_manage_guild(interaction)
-        bot._config_store.remove_manga(interaction.guild.id, short_name)
-        await bot._send_interaction_message(
+        await bot.ensure_manage_guild(interaction)
+        bot.config_store.remove_manga(interaction.guild.id, short_name)
+        await bot.send_interaction_message(
             interaction,
             f"Removed manga `{short_name}` from this server.",
         )
@@ -145,29 +146,29 @@ def register_app_commands(bot: MangaBot) -> None:
     @app_commands.describe(short_name="Configured manga short name.", tag="Forum tag name.")
     async def add_tag(interaction: discord.Interaction, short_name: str, tag: str) -> None:
         if interaction.guild is None:
-            await bot._send_interaction_message(interaction, "This command can only be used in a server.")
+            await bot.send_interaction_message(interaction, "This command can only be used in a server.")
             return
 
-        await bot._ensure_manage_guild(interaction)
-        guild_config = bot._config_store.get_guild_config(interaction.guild.id)
+        await bot.ensure_manage_guild(interaction)
+        guild_config = bot.config_store.get_guild_config(interaction.guild.id)
         if guild_config is None:
-            await bot._send_interaction_message(
+            await bot.send_interaction_message(
                 interaction,
                 "Save the forum channel first with `/manga set-channel`.",
             )
             return
 
         try:
-            forum_channel = await bot._get_forum_channel(guild_config, {})
-            manga = bot._get_manga_entry(guild_config, short_name)
-            selected_tag = bot._match_forum_tags_by_name(forum_channel, [tag])[0]
+            forum_channel = await bot.get_forum_channel(guild_config)
+            manga = bot.get_manga_entry(guild_config, short_name)
+            selected_tag = bot.match_forum_tags_by_name(forum_channel, [tag])[0]
             next_tag_ids = sorted(set([*manga.forum_tag_ids, selected_tag.id]))
-            bot._config_store.set_manga_forum_tag_ids(interaction.guild.id, manga.short_name, next_tag_ids)
-        except Exception as exc:
-            await bot._send_interaction_message(interaction, str(exc))
+            bot.config_store.set_manga_forum_tag_ids(interaction.guild.id, manga.short_name, next_tag_ids)
+        except COMMAND_ERRORS as exc:
+            await bot.send_interaction_message(interaction, str(exc))
             return
 
-        await bot._send_interaction_message(
+        await bot.send_interaction_message(
             interaction,
             f"Added tag `{selected_tag.name}` to manga `{manga.short_name}`.",
         )
@@ -176,33 +177,33 @@ def register_app_commands(bot: MangaBot) -> None:
     @app_commands.describe(short_name="Configured manga short name.", tag="Forum tag name.")
     async def remove_tag(interaction: discord.Interaction, short_name: str, tag: str) -> None:
         if interaction.guild is None:
-            await bot._send_interaction_message(interaction, "This command can only be used in a server.")
+            await bot.send_interaction_message(interaction, "This command can only be used in a server.")
             return
 
-        await bot._ensure_manage_guild(interaction)
-        guild_config = bot._config_store.get_guild_config(interaction.guild.id)
+        await bot.ensure_manage_guild(interaction)
+        guild_config = bot.config_store.get_guild_config(interaction.guild.id)
         if guild_config is None:
-            await bot._send_interaction_message(
+            await bot.send_interaction_message(
                 interaction,
                 "Save the forum channel first with `/manga set-channel`.",
             )
             return
 
         try:
-            forum_channel = await bot._get_forum_channel(guild_config, {})
-            manga = bot._get_manga_entry(guild_config, short_name)
-            selected_tag = bot._match_forum_tags_by_name(forum_channel, [tag])[0]
+            forum_channel = await bot.get_forum_channel(guild_config)
+            manga = bot.get_manga_entry(guild_config, short_name)
+            selected_tag = bot.match_forum_tags_by_name(forum_channel, [tag])[0]
             next_tag_ids = [tag_id for tag_id in manga.forum_tag_ids if tag_id != selected_tag.id]
             if forum_channel.flags.require_tag and not next_tag_ids:
                 raise ValueError(
                     f"This forum channel requires at least one tag for `{manga.short_name}`."
                 )
-            bot._config_store.set_manga_forum_tag_ids(interaction.guild.id, manga.short_name, next_tag_ids)
-        except Exception as exc:
-            await bot._send_interaction_message(interaction, str(exc))
+            bot.config_store.set_manga_forum_tag_ids(interaction.guild.id, manga.short_name, next_tag_ids)
+        except COMMAND_ERRORS as exc:
+            await bot.send_interaction_message(interaction, str(exc))
             return
 
-        await bot._send_interaction_message(
+        await bot.send_interaction_message(
             interaction,
             f"Removed tag `{selected_tag.name}` from manga `{manga.short_name}`.",
         )
@@ -215,7 +216,7 @@ def register_app_commands(bot: MangaBot) -> None:
         if interaction.guild is None:
             return []
 
-        guild_config = bot._config_store.get_guild_config(interaction.guild.id)
+        guild_config = bot.config_store.get_guild_config(interaction.guild.id)
         if guild_config is None:
             return []
 
@@ -239,7 +240,7 @@ def register_app_commands(bot: MangaBot) -> None:
         interaction: discord.Interaction,
         current: str,
     ) -> list[app_commands.Choice[str]]:
-        return await bot._autocomplete_forum_tags(interaction, current)
+        return await bot.autocomplete_forum_tags(interaction, current)
 
     @remove_tag.autocomplete("tag")
     async def autocomplete_configured_forum_tags(
@@ -249,7 +250,7 @@ def register_app_commands(bot: MangaBot) -> None:
         if interaction.guild is None:
             return []
 
-        guild_config = bot._config_store.get_guild_config(interaction.guild.id)
+        guild_config = bot.config_store.get_guild_config(interaction.guild.id)
         if guild_config is None:
             return []
 
@@ -258,9 +259,9 @@ def register_app_commands(bot: MangaBot) -> None:
             return []
 
         try:
-            forum_channel = await bot._get_forum_channel(guild_config, {})
-            manga = bot._get_manga_entry(guild_config, short_name)
-        except Exception:
+            forum_channel = await bot.get_forum_channel(guild_config)
+            manga = bot.get_manga_entry(guild_config, short_name)
+        except COMMAND_ERRORS:
             return []
 
         configured_tag_names = {
@@ -276,14 +277,14 @@ def register_app_commands(bot: MangaBot) -> None:
     @manga_group.command(name="test", description="Send a test post to the configured forum channel.")
     async def test_manga(interaction: discord.Interaction) -> None:
         if interaction.guild is None:
-            await bot._send_interaction_message(interaction, "This command can only be used in a server.")
+            await bot.send_interaction_message(interaction, "This command can only be used in a server.")
             return
 
-        await bot._ensure_manage_guild(interaction)
+        await bot.ensure_manage_guild(interaction)
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             await bot.send_test_announcement(interaction.guild.id)
-        except Exception as exc:
+        except COMMAND_ERRORS as exc:
             await interaction.followup.send(str(exc), ephemeral=True)
             return
 
@@ -297,10 +298,10 @@ def register_app_commands(bot: MangaBot) -> None:
         error: app_commands.AppCommandError,
     ) -> None:
         if isinstance(error, app_commands.CheckFailure):
-            await bot._send_interaction_message(interaction, str(error))
+            await bot.send_interaction_message(interaction, str(error))
             return
         LOGGER.exception("Slash command failed.", exc_info=error)
-        await bot._send_interaction_message(
+        await bot.send_interaction_message(
             interaction,
             "The command failed. Check the bot logs for details.",
         )

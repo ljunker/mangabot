@@ -1,0 +1,17 @@
+[MASTER]
+jobs = 0
+
+[MESSAGES CONTROL]
+disable =
+    missing-module-docstring,
+    missing-class-docstring,
+    missing-function-docstring,
+    line-too-long,
+    fixme
+
+[FORMAT]
+max-line-length = 100
+
+[TYPECHECK]
+extension-pkg-allow-list =
+    discord

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+# pylint: disable=too-many-lines
+
 import hashlib
 import hmac
 import html
@@ -57,7 +59,7 @@ class SessionStore:
         expires_at = self._oauth_states.pop(state, None)
         return expires_at is not None and expires_at > time.time()
 
-    def create_session(
+    def create_session(  # pylint: disable=too-many-arguments
         self,
         *,
         user_id: str,
@@ -125,8 +127,8 @@ class SessionStore:
         }
 
 
-class WebInterface:
-    def __init__(
+class WebInterface:  # pylint: disable=too-many-instance-attributes
+    def __init__(  # pylint: disable=too-many-arguments
         self,
         settings: WebSettings,
         config_store: ConfigStore,
@@ -235,7 +237,7 @@ class WebInterface:
             )
         )
 
-    async def _handle_health(self, request: web.Request) -> web.Response:
+    async def _handle_health(self, _request: web.Request) -> web.Response:
         runtime_status = self._get_runtime_status()
         recent_announcements = self._config_store.list_recent_announcements(limit=5)
         return web.json_response(
@@ -249,7 +251,7 @@ class WebInterface:
             }
         )
 
-    async def _handle_status(self, request: web.Request) -> web.Response:
+    async def _handle_status(self, _request: web.Request) -> web.Response:
         runtime_status = self._get_runtime_status()
         recent_announcements = self._config_store.list_recent_announcements(limit=20)
         body = self._render_status_page(
@@ -265,7 +267,7 @@ class WebInterface:
             )
         )
 
-    async def _handle_login(self, request: web.Request) -> web.StreamResponse:
+    async def _handle_login(self, _request: web.Request) -> web.StreamResponse:
         state = self._sessions.create_oauth_state()
         params = urlencode(
             {
@@ -345,7 +347,7 @@ class WebInterface:
             return await self._action_response(request, session, guild_id, message, "success")
         except web.HTTPException:
             raise
-        except Exception as exc:
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             return await self._action_response(request, session, guild_id, str(exc), "error")
 
     async def _handle_add_manga(self, request: web.Request) -> web.StreamResponse:
@@ -362,7 +364,7 @@ class WebInterface:
             if guild_config is not None and guild_id in self._get_bot_guild_ids():
                 try:
                     tag_catalog = await self._list_forum_tags(guild_id, guild_config.forum_channel_id)
-                except Exception:
+                except Exception:  # pylint: disable=broad-exception-caught
                     tag_catalog = None
                 if tag_catalog is not None and tag_catalog.requires_tag:
                     message += " Set at least one forum tag for it before posting."
@@ -375,7 +377,7 @@ class WebInterface:
             )
         except web.HTTPException:
             raise
-        except Exception as exc:
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             return await self._action_response(request, session, guild_id, str(exc), "error")
 
     async def _handle_update_manga_tags(self, request: web.Request) -> web.StreamResponse:
@@ -406,7 +408,7 @@ class WebInterface:
             )
         except web.HTTPException:
             raise
-        except Exception as exc:
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             return await self._action_response(request, session, guild_id, str(exc), "error")
 
     async def _handle_send_test(self, request: web.Request) -> web.StreamResponse:
@@ -425,7 +427,7 @@ class WebInterface:
             )
         except web.HTTPException:
             raise
-        except Exception as exc:
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             return await self._action_response(request, session, guild_id, str(exc), "error")
 
     async def _handle_delete_manga(self, request: web.Request) -> web.StreamResponse:
@@ -445,7 +447,7 @@ class WebInterface:
             )
         except web.HTTPException:
             raise
-        except Exception as exc:
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             return await self._action_response(request, session, guild_id, str(exc), "error")
 
     async def _require_guild_access(self, request: web.Request) -> tuple[SessionData, int]:
@@ -534,7 +536,7 @@ class WebInterface:
             level=level,
         )
 
-    def _render_dashboard_page(
+    def _render_dashboard_page(  # pylint: disable=too-many-arguments,too-many-locals
         self,
         *,
         session: SessionData,
@@ -659,7 +661,7 @@ class WebInterface:
         </section>
         """
 
-    def _render_guild_card(
+    def _render_guild_card(  # pylint: disable=too-many-arguments,too-many-locals
         self,
         *,
         guild: dict[str, object],
@@ -769,7 +771,7 @@ class WebInterface:
         </section>
         """
 
-    def _render_manga_tag_form(
+    def _render_manga_tag_form(  # pylint: disable=too-many-arguments
         self,
         *,
         guild_id: int,
@@ -1193,7 +1195,7 @@ class WebInterface:
     def _html_response(self, html_text: str) -> web.Response:
         return web.Response(text=html_text, content_type="text/html")
 
-    async def _action_response(
+    async def _action_response(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self,
         request: web.Request,
         session: SessionData,
@@ -1266,7 +1268,7 @@ class WebInterface:
                 continue
             try:
                 tag_catalogs[guild_id] = await self._list_forum_tags(guild_id, config.forum_channel_id)
-            except Exception:
+            except Exception:  # pylint: disable=broad-exception-caught
                 continue
         recent_announcements = self._group_announcements_by_guild(
             self._config_store.list_recent_announcements(limit=200)

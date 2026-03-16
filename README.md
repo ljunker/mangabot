@@ -1,5 +1,8 @@
 # Mangabot
 
+[![Pylint](https://github.com/ljunker/mangabot/actions/workflows/pylint.yml/badge.svg)](https://github.com/ljunker/mangabot/actions/workflows/pylint.yml)
+[![Coverage](https://github.com/ljunker/mangabot/actions/workflows/coverage.yml/badge.svg)](https://github.com/ljunker/mangabot/actions/workflows/coverage.yml)
+
 Discord bot that watches configured Mangapill series pages and creates a new thread in a Discord forum channel whenever it detects a new chapter.
 
 One bot instance can be invited to multiple Discord servers. Configuration is stored in SQLite and can be managed through a built-in web control panel with Discord login.
@@ -148,6 +151,22 @@ By default the script requires a clean git worktree, amends the latest commit me
 
 If your local commit hooks reject the amend for unrelated patterns in staged files, use `--no-verify` to skip commit hooks for that amend step.
 
+## Quality Checks
+
+Run the focused unit tests locally with:
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests
+```
+
+To mirror the GitHub Actions jobs locally after installing the extra tools in your environment:
+
+```bash
+PYTHONPATH=src python3 -m pylint src tests
+PYTHONPATH=src python3 -m coverage run --source=src/mangabot -m unittest discover -s tests
+python3 -m coverage report
+```
+
 ## Docker
 
 The image uses a multi-stage build: a builder stage creates a wheel, and a small Alpine runtime stage installs only that wheel. The same container runs both the Discord bot and the web control panel.
@@ -235,6 +254,11 @@ Configure these repository settings in GitHub before using it:
 - Repository secret `DOCKERHUB_TOKEN`
 
 Both workflows publish multi-architecture images for `linux/amd64` and `linux/arm64`. The `main` workflow only pushes `latest`. The tag workflow pushes the Git tag and semver tags like `1.2.3` and `1.2`.
+
+Additional CI workflows:
+
+- [`pylint.yml`](/Users/lj/PycharmProjects/mangabot/.github/workflows/pylint.yml) runs Pylint on `src` and `tests`
+- [`coverage.yml`](/Users/lj/PycharmProjects/mangabot/.github/workflows/coverage.yml) runs the unit tests with `coverage.py` and uploads `coverage.xml`
 
 ## Behavior
 
