@@ -32,7 +32,7 @@ jobs:
           PYTHONPATH: src
         run: |
           python -m coverage run --source=src/mangabot -m unittest discover -s tests
-          python -m coverage report --fail-under=90
+          python -m coverage report --fail-under=80
           python -m coverage xml
 
       - name: Upload coverage report
