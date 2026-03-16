@@ -2,6 +2,7 @@
 
 [![Pylint](https://github.com/ljunker/mangabot/actions/workflows/pylint.yml/badge.svg)](https://github.com/ljunker/mangabot/actions/workflows/pylint.yml)
 [![Coverage](https://github.com/ljunker/mangabot/actions/workflows/coverage.yml/badge.svg)](https://github.com/ljunker/mangabot/actions/workflows/coverage.yml)
+[![Docker Version](https://img.shields.io/docker/v/kryptikker/mangabot?sort=semver&label=docker)](https://hub.docker.com/r/kryptikker/mangabot)
 
 Discord bot that watches configured Mangapill series pages and creates a new thread in a Discord forum channel whenever it detects a new chapter.
 
@@ -249,7 +250,7 @@ The repository includes two GitHub Actions workflows:
 
 Configure these repository settings in GitHub before using it:
 
-- Repository variable `DOCKERHUB_REPOSITORY`, for example `ljunker/mangabot`
+- Repository variable `DOCKERHUB_REPOSITORY`, for example `kryptikker/mangabot`
 - Repository secret `DOCKERHUB_USERNAME`
 - Repository secret `DOCKERHUB_TOKEN`
 
