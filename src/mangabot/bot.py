@@ -15,8 +15,9 @@ from discord import app_commands
 from .bot_commands import register_app_commands
 from .config import ForumTagCatalog, ForumTagOption, GuildConfig, MangaEntry, Settings
 from .database import ConfigStore
-from .mangapill import Chapter, MangaFeed, MangapillClient
+from .feed import Chapter, FeedClient, MangaFeed
 from .models import BotRuntimeStatus
+from .source_support import build_feed_client
 from .state import StateStore
 from .web import WebInterface
 
@@ -128,7 +129,6 @@ class MangaBot(discord.Client):  # pylint: disable=too-many-instance-attributes
             await asyncio.sleep(self._settings.poll_interval_seconds)
 
     async def _check_once(self) -> None:
-        client = MangapillClient(self._require_http_session())
         feed_cache: dict[str, MangaFeed] = {}
         chapter_image_cache: dict[str, str | None] = {}
         channel_cache: dict[int, discord.ForumChannel] = {}
@@ -154,6 +154,7 @@ class MangaBot(discord.Client):  # pylint: disable=too-many-instance-attributes
 
             for manga in guild_config.mangas:
                 try:
+                    client = self._get_feed_client(manga)
                     feed = await self._fetch_feed(client, manga, feed_cache)
                     await self._process_feed(
                         client,
@@ -249,15 +250,15 @@ class MangaBot(discord.Client):  # pylint: disable=too-many-instance-attributes
             raise ValueError("Save the guild settings first so the bot knows which forum channel to use.")
 
         forum_channel = await self._get_forum_channel(guild_config, {})
-        client = MangapillClient(self._require_http_session())
         manga_title = "Test Manga"
         cover_image_url: str | None = None
         chapter_image_url: str | None = None
-        manga = MangaEntry(short_name="test", url="https://mangapill.com", forum_tag_ids=[])
+        manga = MangaEntry(short_name="test", url="https://example.com", forum_tag_ids=[])
         chapter = Chapter(title="Test chapter", url=manga.url)
         if guild_config.mangas:
             manga = guild_config.mangas[0]
             try:
+                client = self._get_feed_client(manga)
                 feed = await self._fetch_feed(client, manga, {})
                 manga_title = feed.manga_title
                 cover_image_url = feed.cover_image_url
@@ -286,7 +287,7 @@ class MangaBot(discord.Client):  # pylint: disable=too-many-instance-attributes
 
     async def _fetch_feed(
         self,
-        client: MangapillClient,
+        client: FeedClient,
         manga: MangaEntry,
         feed_cache: dict[str, MangaFeed],
     ) -> MangaFeed:
@@ -304,7 +305,7 @@ class MangaBot(discord.Client):  # pylint: disable=too-many-instance-attributes
     # pylint: disable=too-many-arguments,too-many-positional-arguments
     async def _process_feed(
         self,
-        client: MangapillClient,
+        client: FeedClient,
         scope_key: str,
         forum_channel: discord.ForumChannel,
         manga: MangaEntry,
@@ -346,7 +347,7 @@ class MangaBot(discord.Client):  # pylint: disable=too-many-instance-attributes
 
     async def _fetch_chapter_image_url(
         self,
-        client: MangapillClient,
+        client: FeedClient,
         chapter: Chapter,
         chapter_image_cache: dict[str, str | None],
     ) -> str | None:
@@ -358,6 +359,9 @@ class MangaBot(discord.Client):  # pylint: disable=too-many-instance-attributes
         image_url = await client.fetch_chapter_image_url(chapter)
         chapter_image_cache[cache_key] = image_url
         return image_url
+
+    def _get_feed_client(self, manga: MangaEntry) -> FeedClient:
+        return build_feed_client(self._require_http_session(), manga.url)
 
     def _collect_unseen_chapters(self, chapters: list[Chapter], last_seen: str) -> list[Chapter]:
         unseen: list[Chapter] = []

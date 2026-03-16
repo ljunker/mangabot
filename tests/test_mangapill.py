@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-# pylint: disable=protected-access,too-few-public-methods
+# pylint: disable=protected-access,too-few-public-methods,duplicate-code
 
 import asyncio
 import unittest

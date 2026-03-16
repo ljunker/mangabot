@@ -11,5 +11,5 @@ guilds:
   - guild_id: 345678901234567890
     forum_channel_id: 456789012345678901
     mangas:
-      - short_name: kagurabachi
-        url: https://mangapill.com/manga/4596/kagurabachi
+      - short_name: dungeon-crawler-carl
+        url: https://www.webtoons.com/en/fantasy/dungeon-crawler-carl/list?title_no=8177

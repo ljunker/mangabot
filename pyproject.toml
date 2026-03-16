@@ -1,6 +1,6 @@
 [project]
 name = "mangabot"
-version = "0.7.0"
+version = "0.8.0"
 description = "Discord bot that announces new Manga chapters from Mangapill forum threads"
 readme = "README.md"
 requires-python = ">=3.13"

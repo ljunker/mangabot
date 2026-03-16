@@ -1,25 +1,17 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+# pylint: disable=duplicate-code
+
+from typing import TYPE_CHECKING
 from urllib.parse import urljoin
 
 import aiohttp
 from bs4 import BeautifulSoup
 
-from .config import MangaEntry
+from .feed import Chapter, MangaFeed
 
-
-@dataclass(frozen=True, slots=True)
-class Chapter:
-    title: str
-    url: str
-
-
-@dataclass(frozen=True, slots=True)
-class MangaFeed:
-    manga_title: str
-    cover_image_url: str | None
-    chapters: list[Chapter]
+if TYPE_CHECKING:
+    from .config import MangaEntry
 
 
 class MangapillClient:

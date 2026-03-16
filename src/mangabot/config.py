@@ -3,9 +3,10 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlparse
 
 import yaml
+
+from .source_support import validate_supported_manga_url as validate_source_url
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,7 +214,7 @@ def _parse_manga_entries(
         if short_name in seen_short_names:
             raise ValueError(f"{context} has duplicate manga short_name: {short_name}")
 
-        _validate_mangapill_url(url, short_name)
+        _validate_supported_manga_url(url, short_name)
         entries.append(
             MangaEntry(
                 short_name=short_name,
@@ -309,13 +310,9 @@ def validate_manga_entry(short_name: str, url: str) -> MangaEntry:
     if not normalized_url:
         raise ValueError("url is required.")
 
-    _validate_mangapill_url(normalized_url, normalized_short_name)
+    _validate_supported_manga_url(normalized_url, normalized_short_name)
     return MangaEntry(short_name=normalized_short_name, url=normalized_url, forum_tag_ids=[])
 
 
-def _validate_mangapill_url(url: str, short_name: str) -> None:
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"}:
-        raise ValueError(f"'{short_name}' URL must start with http:// or https://.")
-    if parsed.netloc not in {"mangapill.com", "www.mangapill.com"}:
-        raise ValueError(f"'{short_name}' URL must point to mangapill.com.")
+def _validate_supported_manga_url(url: str, short_name: str) -> None:
+    validate_source_url(url, short_name)

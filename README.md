@@ -4,7 +4,7 @@
 [![Coverage](https://github.com/ljunker/mangabot/actions/workflows/coverage.yml/badge.svg)](https://github.com/ljunker/mangabot/actions/workflows/coverage.yml)
 [![Docker Version](https://img.shields.io/docker/v/kryptikker/mangabot?sort=semver&label=docker)](https://hub.docker.com/r/kryptikker/mangabot)
 
-Discord bot that watches configured Mangapill series pages and creates a new thread in a Discord forum channel whenever it detects a new chapter.
+Discord bot that watches configured manga series pages on supported sources like Mangapill and WEBTOON and creates a new thread in a Discord forum channel whenever it detects a new chapter.
 
 One bot instance can be invited to multiple Discord servers. Configuration is stored in SQLite and can be managed through a built-in web control panel with Discord login.
 
@@ -42,11 +42,16 @@ guilds:
   - guild_id: 345678901234567890
     forum_channel_id: 456789012345678901
     mangas:
-      - short_name: kagurabachi
-        url: https://mangapill.com/manga/4596/kagurabachi
+      - short_name: dungeon-crawler-carl
+        url: https://www.webtoons.com/en/fantasy/dungeon-crawler-carl/list?title_no=8177
 ```
 
 The legacy single-guild format with a top-level `mangas:` list still works if `DISCORD_FORUM_CHANNEL_ID` is set, but new setups should use `guilds:`. Older YAML files with guild-level `forum_tag_ids` are still accepted as a bootstrap default and get copied onto each manga entry.
+
+Supported source URLs today:
+
+- Mangapill series pages like `https://mangapill.com/manga/2/one-piece`
+- WEBTOON series list pages like `https://www.webtoons.com/en/fantasy/dungeon-crawler-carl/list?title_no=8177`
 
 ## Run
 

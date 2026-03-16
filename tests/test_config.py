@@ -122,7 +122,7 @@ guilds:
     forum_channel_id: 11
     mangas:
       - short_name: kagurabachi
-        url: https://mangapill.com/manga/4596/kagurabachi
+        url: https://www.webtoons.com/en/fantasy/dungeon-crawler-carl/list?title_no=8177
         forum_tag_ids: [222, 333]
 """.strip()
                 + "\n",
@@ -204,11 +204,23 @@ mangas: bad
         self.assertEqual(entry.url, "https://www.mangapill.com/manga/2/one-piece")
         self.assertEqual(entry.forum_tag_ids, [])
 
+        webtoon_entry = validate_manga_entry(
+            " dungeon-crawler-carl ",
+            " https://www.webtoons.com/en/fantasy/dungeon-crawler-carl/list?title_no=8177 ",
+        )
+        self.assertEqual(webtoon_entry.short_name, "dungeon-crawler-carl")
+        self.assertEqual(
+            webtoon_entry.url,
+            "https://www.webtoons.com/en/fantasy/dungeon-crawler-carl/list?title_no=8177",
+        )
+
         with self.assertRaisesRegex(ValueError, "short_name is required"):
             validate_manga_entry(" ", "https://mangapill.com/manga/2/one-piece")
         with self.assertRaisesRegex(ValueError, "url is required"):
             validate_manga_entry("one-piece", " ")
         with self.assertRaisesRegex(ValueError, "must start with http:// or https://"):
             validate_manga_entry("one-piece", "ftp://mangapill.com/manga/2/one-piece")
-        with self.assertRaisesRegex(ValueError, "must point to mangapill.com"):
+        with self.assertRaisesRegex(ValueError, "must point to mangapill.com or webtoons.com"):
             validate_manga_entry("one-piece", "https://example.com/manga/2/one-piece")
+        with self.assertRaisesRegex(ValueError, "must include title_no"):
+            validate_manga_entry("dungeon-crawler-carl", "https://www.webtoons.com/en/fantasy/dungeon-crawler-carl/list")

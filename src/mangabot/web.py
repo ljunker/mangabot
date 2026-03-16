@@ -763,7 +763,7 @@ class WebInterface:  # pylint: disable=too-many-instance-attributes
             </label>
             <label>
               Manga URL
-              <input type="url" name="url" placeholder="https://mangapill.com/manga/2/one-piece" required />
+              <input type="url" name="url" placeholder="https://mangapill.com/manga/2/one-piece or https://www.webtoons.com/en/fantasy/dungeon-crawler-carl/list?title_no=8177" required />
             </label>
             <button class="button" type="submit">Add manga</button>
           </form>

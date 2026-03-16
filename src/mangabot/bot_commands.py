@@ -79,7 +79,10 @@ def register_app_commands(bot: MangaBot) -> None:  # pylint: disable=too-many-st
         await bot.send_interaction_message(interaction, message)
 
     @manga_group.command(name="add", description="Add or update a manga feed for this server.")
-    @app_commands.describe(short_name="Short identifier, for example one-piece.", url="Mangapill series URL.")
+    @app_commands.describe(
+        short_name="Short identifier, for example one-piece.",
+        url="Supported series URL from Mangapill or WEBTOON.",
+    )
     async def add_manga(interaction: discord.Interaction, short_name: str, url: str) -> None:
         if interaction.guild is None:
             await bot.send_interaction_message(interaction, "This command can only be used in a server.")

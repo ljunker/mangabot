@@ -17,6 +17,7 @@ from mangabot.database import ConfigStore
 from mangabot.mangapill import Chapter, MangaFeed
 from mangabot.models import BotRuntimeStatus
 from mangabot.state import StateStore
+from mangabot.webtoons import WebtoonsClient
 
 
 class FakeDownloadResponse:
@@ -183,7 +184,13 @@ class BotBehaviourTests(unittest.IsolatedAsyncioTestCase):
     async def test_check_once_handles_channel_and_feed_failures(self) -> None:
         bot = self._build_bot()
         config_a = GuildConfig("guild:7", 7, 100, 200, [MangaEntry("one-piece", "https://mangapill.com/manga/2/one-piece", [])])
-        config_b = GuildConfig("guild:8", 8, 101, 201, [MangaEntry("kagurabachi", "https://mangapill.com/manga/4596/kagurabachi", [])])
+        config_b = GuildConfig(
+            "guild:8",
+            8,
+            101,
+            201,
+            [MangaEntry("dungeon-crawler-carl", "https://www.webtoons.com/en/fantasy/dungeon-crawler-carl/list?title_no=8177", [])],
+        )
         bot._config_store = SimpleNamespace(list_guild_configs=lambda: [config_a, config_b])
         bot._require_http_session = Mock(return_value=object())
         forum_channel = SimpleNamespace(guild=SimpleNamespace(id=8))
@@ -195,6 +202,24 @@ class BotBehaviourTests(unittest.IsolatedAsyncioTestCase):
         await bot._check_once()
 
         self.assertEqual(bot._notify_guild_error.await_count, 2)
+
+    async def test_get_feed_client_selects_source_from_url(self) -> None:
+        bot = self._build_bot()
+        bot._http_session = object()
+
+        mangapill_client = bot._get_feed_client(
+            MangaEntry("one-piece", "https://mangapill.com/manga/2/one-piece", [])
+        )
+        webtoons_client = bot._get_feed_client(
+            MangaEntry(
+                "dungeon-crawler-carl",
+                "https://www.webtoons.com/en/fantasy/dungeon-crawler-carl/list?title_no=8177",
+                [],
+            )
+        )
+
+        self.assertEqual(type(mangapill_client).__name__, "MangapillClient")
+        self.assertIsInstance(webtoons_client, WebtoonsClient)
 
     async def test_admin_channel_validation_and_http_session_requirement(self) -> None:
         bot = self._build_bot()
