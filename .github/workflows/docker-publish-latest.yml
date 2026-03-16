@@ -67,7 +67,7 @@ jobs:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           test -n "$DOCKERHUB_REPOSITORY" || {
-            echo "Repository variable DOCKERHUB_REPOSITORY is required (example: ljunker/mangabot)." >&2
+            echo "Repository variable DOCKERHUB_REPOSITORY is required (example: kryptikker/mangabot)." >&2
             exit 1
           }
           test -n "$DOCKERHUB_USERNAME" || {
