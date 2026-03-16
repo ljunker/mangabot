@@ -8,6 +8,8 @@ Discord bot that watches configured manga series pages on supported sources like
 
 One bot instance can be invited to multiple Discord servers. Configuration is stored in SQLite and can be managed through a built-in web control panel with Discord login.
 
+Role-based command access is also supported per server. By default, write commands require `Manage Server` or `Administrator`, but you can grant individual `/manga` commands to specific Discord roles with `/manga add-right`.
+
 ## Configuration
 
 Environment variables:

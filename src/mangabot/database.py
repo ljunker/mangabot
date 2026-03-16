@@ -56,13 +56,25 @@ class ConfigStore:
             ORDER BY scope_key, short_name, tag_id
             """
         ).fetchall()
+        command_permission_rows = self._connection.execute(
+            """
+            SELECT scope_key, command_name, role_id
+            FROM guild_command_permissions
+            ORDER BY scope_key, command_name, role_id
+            """
+        ).fetchall()
         mangas_by_scope: dict[str, list[MangaEntry]] = {}
         tags_by_manga: dict[tuple[str, str], list[int]] = {}
+        command_roles_by_scope: dict[str, dict[str, list[int]]] = {}
         for row in tag_rows:
             tags_by_manga.setdefault(
                 (str(row["scope_key"]), str(row["short_name"])),
                 [],
             ).append(int(row["tag_id"]))
+        for row in command_permission_rows:
+            scope_key = str(row["scope_key"])
+            command_name = str(row["command_name"])
+            command_roles_by_scope.setdefault(scope_key, {}).setdefault(command_name, []).append(int(row["role_id"]))
         for row in manga_rows:
             scope_key = str(row["scope_key"])
             short_name = str(row["short_name"])
@@ -81,6 +93,7 @@ class ConfigStore:
                 forum_channel_id=int(row["forum_channel_id"]),
                 admin_channel_id=int(row["admin_channel_id"]) if row["admin_channel_id"] is not None else None,
                 mangas=mangas_by_scope.get(str(row["scope_key"]), []),
+                command_role_ids=command_roles_by_scope.get(str(row["scope_key"]), {}),
             )
             for row in rows
         ]
@@ -158,6 +171,42 @@ class ConfigStore:
                 """,
                 [(scope_key, short_name, tag_id) for tag_id in normalized_tag_ids],
             )
+
+    def set_command_role_ids(self, guild_id: int, command_name: str, role_ids: list[int]) -> None:
+        scope_key = self._scope_key_for_guild(guild_id)
+        if self.get_guild_config(guild_id) is None:
+            raise ValueError("Save the guild settings first so the bot knows which forum channel to use.")
+
+        normalized_role_ids = sorted(set(role_ids))
+        with self._connection:
+            self._connection.execute(
+                """
+                DELETE FROM guild_command_permissions
+                WHERE scope_key = ? AND command_name = ?
+                """,
+                (scope_key, command_name),
+            )
+            self._connection.executemany(
+                """
+                INSERT INTO guild_command_permissions (scope_key, command_name, role_id)
+                VALUES (?, ?, ?)
+                """,
+                [(scope_key, command_name, role_id) for role_id in normalized_role_ids],
+            )
+
+    def add_command_role_id(self, guild_id: int, command_name: str, role_id: int) -> None:
+        guild_config = self.get_guild_config(guild_id)
+        if guild_config is None:
+            raise ValueError("Save the guild settings first so the bot knows which forum channel to use.")
+        role_ids = guild_config.command_role_ids.get(command_name, [])
+        self.set_command_role_ids(guild_id, command_name, [*role_ids, role_id])
+
+    def remove_command_role_id(self, guild_id: int, command_name: str, role_id: int) -> None:
+        guild_config = self.get_guild_config(guild_id)
+        if guild_config is None:
+            raise ValueError("Save the guild settings first so the bot knows which forum channel to use.")
+        role_ids = [existing_role_id for existing_role_id in guild_config.command_role_ids.get(command_name, []) if existing_role_id != role_id]
+        self.set_command_role_ids(guild_id, command_name, role_ids)
 
     def add_manga(self, guild_id: int, short_name: str, url: str) -> None:
         manga = validate_manga_entry(short_name, url)
@@ -330,6 +379,16 @@ class ConfigStore:
 
                 CREATE INDEX IF NOT EXISTS idx_announcement_history_guild_id
                     ON announcement_history(guild_id, created_at DESC, id DESC);
+
+                CREATE TABLE IF NOT EXISTS guild_command_permissions (
+                    scope_key TEXT NOT NULL,
+                    command_name TEXT NOT NULL,
+                    role_id INTEGER NOT NULL,
+                    PRIMARY KEY (scope_key, command_name, role_id),
+                    FOREIGN KEY (scope_key)
+                        REFERENCES guild_configs(scope_key)
+                        ON DELETE CASCADE
+                );
                 """
             )
             columns = {

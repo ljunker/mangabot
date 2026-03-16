@@ -178,3 +178,65 @@ class WebtoonsClientParsingTests(unittest.TestCase):
         )
 
         self.assertEqual(image_url, "https://webtoons-static.example.com/panel-1.jpg")
+
+    def test_extract_manga_title_falls_back_to_title_tag_and_short_name(self) -> None:
+        title_soup = BeautifulSoup("<html><title>Dungeon Crawler Carl | WEBTOON</title></html>", "html.parser")
+        entry = MangaEntry(
+            "dungeon-crawler-carl",
+            "https://www.webtoons.com/en/fantasy/dungeon-crawler-carl/list?title_no=8177",
+            [],
+        )
+        self.assertEqual(self.client._extract_manga_title(title_soup, entry), "Dungeon Crawler Carl")
+
+        empty_soup = BeautifulSoup("<html><body></body></html>", "html.parser")
+        self.assertEqual(self.client._extract_manga_title(empty_soup, entry), "dungeon-crawler-carl")
+
+    def test_extract_cover_episode_title_and_image_fallbacks(self) -> None:
+        cover_soup = BeautifulSoup(
+            """
+            <html>
+              <body>
+                <img class="_thumbnail" src="/fallback-cover.jpg" />
+              </body>
+            </html>
+            """,
+            "html.parser",
+        )
+        self.assertEqual(
+            self.client._extract_cover_image_url(
+                cover_soup,
+                "https://www.webtoons.com/en/fantasy/dungeon-crawler-carl/list?title_no=8177",
+            ),
+            "https://www.webtoons.com/fallback-cover.jpg",
+        )
+
+        title_anchor = BeautifulSoup(
+            '<a href="/viewer?title_no=8177&episode_no=31" title="Episode 31"></a>',
+            "html.parser",
+        ).select_one("a")
+        assert title_anchor is not None
+        self.assertEqual(self.client._extract_episode_title(title_anchor), "Episode 31")
+
+        text_anchor = BeautifulSoup(
+            '<a href="/viewer?title_no=8177&episode_no=32">Episode 32 | date 2026-03-16</a>',
+            "html.parser",
+        ).select_one("a")
+        assert text_anchor is not None
+        self.assertEqual(self.client._extract_episode_title(text_anchor), "Episode 32")
+
+        image_soup = BeautifulSoup(
+            """
+            <div class="viewer_img">
+              <img data-url="data:image/gif;base64,AAAA" />
+              <img data-src="/episode-32-panel-1.jpg" />
+            </div>
+            """,
+            "html.parser",
+        )
+        self.assertEqual(
+            self.client._extract_chapter_image_url(
+                image_soup,
+                "https://www.webtoons.com/en/fantasy/dungeon-crawler-carl/episode-32/viewer?title_no=8177&episode_no=32",
+            ),
+            "https://www.webtoons.com/episode-32-panel-1.jpg",
+        )

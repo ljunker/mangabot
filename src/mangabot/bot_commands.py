@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING
 import discord
 from discord import app_commands
 
+from .command_rights import autocomplete_managed_command_names, normalize_managed_command_name
+
 LOGGER = logging.getLogger("mangabot")
 COMMAND_ERRORS = (ValueError, TypeError, PermissionError, RuntimeError, discord.HTTPException)
 
@@ -13,7 +15,7 @@ if TYPE_CHECKING:
     from .bot import MangaBot
 
 
-def register_app_commands(bot: MangaBot) -> None:  # pylint: disable=too-many-statements
+def register_app_commands(bot: MangaBot) -> None:  # pylint: disable=too-many-statements,too-many-locals
     manga_group = app_commands.Group(
         name="manga",
         description="Manage manga bot configuration for this server.",
@@ -46,6 +48,7 @@ def register_app_commands(bot: MangaBot) -> None:  # pylint: disable=too-many-st
         message = (
             f"Forum channel: <#{guild_config.forum_channel_id}>\n"
             f"Admin channel: {f'<#{guild_config.admin_channel_id}>' if guild_config.admin_channel_id is not None else 'None'}\n"
+            f"Command roles:\n{_format_command_roles(guild_config)}\n"
             f"Mangas:\n{manga_lines}"
         )
         await bot.send_interaction_message(interaction, message)
@@ -60,7 +63,7 @@ def register_app_commands(bot: MangaBot) -> None:  # pylint: disable=too-many-st
             await bot.send_interaction_message(interaction, "This command can only be used in a server.")
             return
 
-        await bot.ensure_manage_guild(interaction)
+        await bot.ensure_command_access(interaction, "set-channel")
         try:
             existing_config = bot.config_store.get_guild_config(interaction.guild.id)
             await bot.validate_forum_channel_assignment(interaction.guild.id, channel.id)
@@ -88,7 +91,7 @@ def register_app_commands(bot: MangaBot) -> None:  # pylint: disable=too-many-st
             await bot.send_interaction_message(interaction, "This command can only be used in a server.")
             return
 
-        await bot.ensure_manage_guild(interaction)
+        await bot.ensure_command_access(interaction, "add-manga")
         try:
             bot.config_store.add_manga(interaction.guild.id, short_name, url)
         except COMMAND_ERRORS as exc:
@@ -110,7 +113,7 @@ def register_app_commands(bot: MangaBot) -> None:  # pylint: disable=too-many-st
             await bot.send_interaction_message(interaction, "This command can only be used in a server.")
             return
 
-        await bot.ensure_manage_guild(interaction)
+        await bot.ensure_command_access(interaction, "set-admin")
         guild_config = bot.config_store.get_guild_config(interaction.guild.id)
         if guild_config is None:
             await bot.send_interaction_message(
@@ -138,7 +141,7 @@ def register_app_commands(bot: MangaBot) -> None:  # pylint: disable=too-many-st
             await bot.send_interaction_message(interaction, "This command can only be used in a server.")
             return
 
-        await bot.ensure_manage_guild(interaction)
+        await bot.ensure_command_access(interaction, "remove-manga")
         bot.config_store.remove_manga(interaction.guild.id, short_name)
         await bot.send_interaction_message(
             interaction,
@@ -152,7 +155,7 @@ def register_app_commands(bot: MangaBot) -> None:  # pylint: disable=too-many-st
             await bot.send_interaction_message(interaction, "This command can only be used in a server.")
             return
 
-        await bot.ensure_manage_guild(interaction)
+        await bot.ensure_command_access(interaction, "add-tag")
         guild_config = bot.config_store.get_guild_config(interaction.guild.id)
         if guild_config is None:
             await bot.send_interaction_message(
@@ -183,7 +186,7 @@ def register_app_commands(bot: MangaBot) -> None:  # pylint: disable=too-many-st
             await bot.send_interaction_message(interaction, "This command can only be used in a server.")
             return
 
-        await bot.ensure_manage_guild(interaction)
+        await bot.ensure_command_access(interaction, "remove-tag")
         guild_config = bot.config_store.get_guild_config(interaction.guild.id)
         if guild_config is None:
             await bot.send_interaction_message(
@@ -209,6 +212,54 @@ def register_app_commands(bot: MangaBot) -> None:  # pylint: disable=too-many-st
         await bot.send_interaction_message(
             interaction,
             f"Removed tag `{selected_tag.name}` from manga `{manga.short_name}`.",
+        )
+
+    @manga_group.command(name="add-right", description="Allow one server role to use one manga command.")
+    @app_commands.describe(command="Managed manga command name.", role="Discord role allowed to use that command.")
+    async def add_right(
+        interaction: discord.Interaction,
+        command: str,
+        role: discord.Role,
+    ) -> None:
+        if interaction.guild is None:
+            await bot.send_interaction_message(interaction, "This command can only be used in a server.")
+            return
+
+        await bot.ensure_manage_guild(interaction)
+        try:
+            command_name = normalize_managed_command_name(command)
+            bot.config_store.add_command_role_id(interaction.guild.id, command_name, role.id)
+        except COMMAND_ERRORS as exc:
+            await bot.send_interaction_message(interaction, str(exc))
+            return
+
+        await bot.send_interaction_message(
+            interaction,
+            f"Role {role.mention} can now use `/manga {command_name}`.",
+        )
+
+    @manga_group.command(name="remove-right", description="Remove one server role from one manga command.")
+    @app_commands.describe(command="Managed manga command name.", role="Discord role to remove from that command.")
+    async def remove_right(
+        interaction: discord.Interaction,
+        command: str,
+        role: discord.Role,
+    ) -> None:
+        if interaction.guild is None:
+            await bot.send_interaction_message(interaction, "This command can only be used in a server.")
+            return
+
+        await bot.ensure_manage_guild(interaction)
+        try:
+            command_name = normalize_managed_command_name(command)
+            bot.config_store.remove_command_role_id(interaction.guild.id, command_name, role.id)
+        except COMMAND_ERRORS as exc:
+            await bot.send_interaction_message(interaction, str(exc))
+            return
+
+        await bot.send_interaction_message(
+            interaction,
+            f"Role {role.mention} can no longer use `/manga {command_name}`.",
         )
 
     @remove_manga.autocomplete("short_name")
@@ -277,13 +328,21 @@ def register_app_commands(bot: MangaBot) -> None:  # pylint: disable=too-many-st
             if current_lower in tag_name.casefold()
         ][:25]
 
+    @add_right.autocomplete("command")
+    @remove_right.autocomplete("command")
+    async def autocomplete_managed_commands(
+        _interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[str]]:
+        return autocomplete_managed_command_names(current)
+
     @manga_group.command(name="test", description="Send a test post to the configured forum channel.")
     async def test_manga(interaction: discord.Interaction) -> None:
         if interaction.guild is None:
             await bot.send_interaction_message(interaction, "This command can only be used in a server.")
             return
 
-        await bot.ensure_manage_guild(interaction)
+        await bot.ensure_command_access(interaction, "test")
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             await bot.send_test_announcement(interaction.guild.id)
@@ -308,3 +367,12 @@ def register_app_commands(bot: MangaBot) -> None:  # pylint: disable=too-many-st
             interaction,
             "The command failed. Check the bot logs for details.",
         )
+
+
+def _format_command_roles(guild_config) -> str:
+    if not guild_config.command_role_ids:
+        return "No extra role-based command access configured."
+    return "\n".join(
+        f"- `{command_name}` -> " + ", ".join(f"<@&{role_id}>" for role_id in role_ids)
+        for command_name, role_ids in sorted(guild_config.command_role_ids.items())
+    )

@@ -13,6 +13,7 @@ import discord
 from discord import app_commands
 
 from .bot_commands import register_app_commands
+from .command_rights import normalize_managed_command_name
 from .config import ForumTagCatalog, ForumTagOption, GuildConfig, MangaEntry, Settings
 from .database import ConfigStore
 from .feed import Chapter, FeedClient, MangaFeed
@@ -601,6 +602,9 @@ class MangaBot(discord.Client):  # pylint: disable=too-many-instance-attributes
     async def ensure_manage_guild(self, interaction: discord.Interaction) -> None:
         await self._ensure_manage_guild(interaction)
 
+    async def ensure_command_access(self, interaction: discord.Interaction, command_name: str) -> None:
+        await self._ensure_command_access(interaction, command_name)
+
     async def send_interaction_message(self, interaction: discord.Interaction, content: str) -> None:
         await self._send_interaction_message(interaction, content)
 
@@ -708,6 +712,29 @@ class MangaBot(discord.Client):  # pylint: disable=too-many-instance-attributes
             return
 
         raise app_commands.CheckFailure("You need Manage Server or Administrator permission to use this command.")
+
+    async def _ensure_command_access(self, interaction: discord.Interaction, command_name: str) -> None:
+        member = interaction.user
+        if not isinstance(member, discord.Member):
+            raise app_commands.CheckFailure("This command can only be used in a server.")
+
+        permissions = member.guild_permissions
+        if permissions.administrator or permissions.manage_guild:
+            return
+
+        if interaction.guild is None:
+            raise app_commands.CheckFailure("This command can only be used in a server.")
+
+        normalized_command_name = normalize_managed_command_name(command_name)
+        guild_config = self._config_store.get_guild_config(interaction.guild.id)
+        configured_role_ids = guild_config.command_role_ids.get(normalized_command_name, []) if guild_config is not None else []
+        member_role_ids = {role.id for role in getattr(member, "roles", [])}
+        if member_role_ids.intersection(configured_role_ids):
+            return
+
+        raise app_commands.CheckFailure(
+            "You need Manage Server, Administrator, or a configured command role to use this command."
+        )
 
     async def _send_interaction_message(self, interaction: discord.Interaction, content: str) -> None:
         if interaction.response.is_done():

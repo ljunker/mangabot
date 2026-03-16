@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
 import aiohttp
+from discord import app_commands
 
 from mangabot.bot import MangaBot
 from mangabot.config import GuildConfig, MangaEntry
@@ -380,13 +381,15 @@ class BotBehaviourTests(unittest.IsolatedAsyncioTestCase):
         bot = self._build_bot()
         self.store.upsert_guild_config(7, 100)
         self.store.add_manga(7, "one-piece", "https://mangapill.com/manga/2/one-piece")
+        self.store.add_command_role_id(7, "add-manga", 555)
 
         class FakeMember:
-            def __init__(self, *, administrator: bool, manage_guild: bool):
+            def __init__(self, *, administrator: bool, manage_guild: bool, role_ids: list[int] | None = None):
                 self.guild_permissions = SimpleNamespace(
                     administrator=administrator,
                     manage_guild=manage_guild,
                 )
+                self.roles = [SimpleNamespace(id=role_id) for role_id in (role_ids or [])]
 
         class FakeForumChannel:
             def __init__(self):
@@ -405,6 +408,20 @@ class BotBehaviourTests(unittest.IsolatedAsyncioTestCase):
 
         with patch("mangabot.bot.discord.Member", FakeMember):
             await bot._ensure_manage_guild(interaction)
+            await bot._ensure_command_access(interaction, "add-manga")
+
+            denied_interaction = SimpleNamespace(
+                guild=SimpleNamespace(id=7),
+                user=FakeMember(administrator=False, manage_guild=False, role_ids=[]),
+            )
+            with self.assertRaisesRegex(app_commands.CheckFailure, "configured command role"):
+                await bot._ensure_command_access(denied_interaction, "add-manga")
+
+            role_interaction = SimpleNamespace(
+                guild=SimpleNamespace(id=7),
+                user=FakeMember(administrator=False, manage_guild=False, role_ids=[555]),
+            )
+            await bot._ensure_command_access(role_interaction, "add")
 
         await bot._send_interaction_message(interaction, "ok")
         interaction.response.send_message.assert_awaited_once_with("ok", ephemeral=True)

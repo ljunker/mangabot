@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -58,6 +58,7 @@ class GuildConfig:
     forum_channel_id: int
     admin_channel_id: int | None
     mangas: list[MangaEntry]
+    command_role_ids: dict[str, list[int]] = field(default_factory=dict)
 
 
 def load_settings() -> Settings:

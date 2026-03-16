@@ -34,6 +34,7 @@ class FakeBot:
         self.get_forum_channel = AsyncMock()
         self.format_forum_tag_names = Mock(return_value="`News`")
         self.ensure_manage_guild = AsyncMock()
+        self.ensure_command_access = AsyncMock()
         self.send_interaction_message = AsyncMock()
         self.match_forum_tags_by_name = Mock(return_value=[SimpleNamespace(id=1, name="News")])
         self.get_manga_entry = Mock(
@@ -82,6 +83,7 @@ class BotCommandTests(unittest.IsolatedAsyncioTestCase):
             100,
             200,
             [MangaEntry("one-piece", "https://mangapill.com/manga/2/one-piece", [1])],
+            {"add-manga": [555]},
         )
         self.bot.get_forum_channel.return_value = SimpleNamespace(flags=SimpleNamespace(require_tag=False))
 
@@ -91,19 +93,24 @@ class BotCommandTests(unittest.IsolatedAsyncioTestCase):
         sent_message = self.bot.send_interaction_message.await_args.args[1]
         self.assertIn("Forum channel", sent_message)
         self.assertIn("one-piece", sent_message)
+        self.assertIn("add-manga", sent_message)
 
     async def test_set_channel_add_remove_and_set_admin(self) -> None:
         await self.commands["set-channel"].callback(self.interaction, SimpleNamespace(id=123, mention="#forum"))
         self.bot.config_store.upsert_guild_config.assert_called_once_with(7, 123)
+        self.bot.ensure_command_access.assert_awaited_with(self.interaction, "set-channel")
 
         await self.commands["add"].callback(self.interaction, "kagurabachi", "https://mangapill.com/manga/4596/kagurabachi")
         self.bot.config_store.add_manga.assert_called_once_with(7, "kagurabachi", "https://mangapill.com/manga/4596/kagurabachi")
+        self.bot.ensure_command_access.assert_any_await(self.interaction, "add-manga")
 
         await self.commands["remove"].callback(self.interaction, "one-piece")
         self.bot.config_store.remove_manga.assert_called_once_with(7, "one-piece")
+        self.bot.ensure_command_access.assert_any_await(self.interaction, "remove-manga")
 
         await self.commands["set-admin"].callback(self.interaction, SimpleNamespace(id=999, mention="#admin"))
         self.bot.config_store.set_admin_channel_id.assert_called_once_with(7, 999)
+        self.bot.ensure_command_access.assert_any_await(self.interaction, "set-admin")
 
     async def test_add_tag_remove_tag_and_test_command(self) -> None:
         forum_channel = SimpleNamespace(flags=SimpleNamespace(require_tag=False))
@@ -120,6 +127,19 @@ class BotCommandTests(unittest.IsolatedAsyncioTestCase):
         self.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         self.bot.send_test_announcement.assert_awaited_once_with(7)
         self.followup.send.assert_awaited_with("Test post sent.", ephemeral=True)
+        self.bot.ensure_command_access.assert_any_await(self.interaction, "add-tag")
+        self.bot.ensure_command_access.assert_any_await(self.interaction, "remove-tag")
+        self.bot.ensure_command_access.assert_any_await(self.interaction, "test")
+
+    async def test_add_right_remove_right_commands(self) -> None:
+        role = SimpleNamespace(id=555, mention="@mangaman")
+
+        await self.commands["add-right"].callback(self.interaction, "add-manga", role)
+        self.bot.ensure_manage_guild.assert_awaited()
+        self.bot.config_store.add_command_role_id.assert_called_once_with(7, "add-manga", 555)
+
+        await self.commands["remove-right"].callback(self.interaction, "add", role)
+        self.bot.config_store.remove_command_role_id.assert_called_once_with(7, "add-manga", 555)
 
     async def test_command_errors_are_reported(self) -> None:
         self.bot.config_store.add_manga.side_effect = ValueError("bad manga")
@@ -179,6 +199,9 @@ class BotCommandTests(unittest.IsolatedAsyncioTestCase):
         configured_tag_choices = await remove_tag_tag(self.interaction, "n")
         self.assertEqual([choice.value for choice in configured_tag_choices], ["News"])
 
+        command_choices = await self.autocomplete_map["add-right"]["command"](self.interaction, "add")
+        self.assertIn("add-manga", [choice.value for choice in command_choices])
+
     async def test_global_error_handler(self) -> None:
         await self.bot.tree.error_handler(self.interaction, app_commands.CheckFailure("nope"))
         self.bot.send_interaction_message.assert_awaited_with(self.interaction, "nope")
@@ -206,7 +229,9 @@ class BotCommandTests(unittest.IsolatedAsyncioTestCase):
         await self.commands["add-tag"].callback(self.interaction, "one-piece", "News")
         await self.commands["remove-tag"].callback(self.interaction, "one-piece", "News")
         await self.commands["test"].callback(self.interaction)
-        self.assertEqual(self.bot.send_interaction_message.await_count, 7)
+        await self.commands["add-right"].callback(self.interaction, "add-manga", SimpleNamespace(id=1, mention="@role"))
+        await self.commands["remove-right"].callback(self.interaction, "add-manga", SimpleNamespace(id=1, mention="@role"))
+        self.assertEqual(self.bot.send_interaction_message.await_count, 9)
 
     async def test_command_edge_cases(self) -> None:
         self.bot.config_store.get_guild_config.return_value = GuildConfig("guild:7", 7, 100, 200, [])

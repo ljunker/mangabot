@@ -28,11 +28,14 @@ class ConfigStoreTests(unittest.TestCase):
         self.store.set_admin_channel_id(1, 202)
         self.store.add_manga(1, "one-piece", "https://mangapill.com/manga/2/one-piece")
         self.store.set_manga_forum_tag_ids(1, "one-piece", [9, 7, 9])
+        self.store.add_command_role_id(1, "add-manga", 500)
+        self.store.add_command_role_id(1, "add-manga", 400)
 
         loaded = self.store.get_guild_config(1)
         assert loaded is not None
         self.assertEqual(loaded.admin_channel_id, 202)
         self.assertEqual(loaded.mangas[0].forum_tag_ids, [7, 9])
+        self.assertEqual(loaded.command_role_ids["add-manga"], [400, 500])
 
         self.store.record_announcement(
             scope_key=loaded.scope_key,
@@ -89,6 +92,19 @@ class ConfigStoreTests(unittest.TestCase):
     def test_set_admin_requires_existing_guild(self) -> None:
         with self.assertRaisesRegex(ValueError, "Save the guild settings first"):
             self.store.set_admin_channel_id(1, 123)
+
+    def test_command_role_updates_require_existing_guild_and_can_be_removed(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Save the guild settings first"):
+            self.store.add_command_role_id(1, "add-manga", 777)
+
+        self.store.upsert_guild_config(1, 101)
+        self.store.add_command_role_id(1, "add-manga", 777)
+        self.store.add_command_role_id(1, "add-manga", 888)
+        self.store.remove_command_role_id(1, "add-manga", 777)
+
+        loaded = self.store.get_guild_config(1)
+        assert loaded is not None
+        self.assertEqual(loaded.command_role_ids["add-manga"], [888])
 
     def test_bootstrap_from_file_imports_once(self) -> None:
         bootstrap_path = Path(self.temp_dir.name) / "mangas.yaml"
