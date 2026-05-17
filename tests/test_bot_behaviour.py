@@ -182,7 +182,7 @@ class BotBehaviourTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot._last_poll_error, "Polling cycle failed: boom")
         bot._notify_global_error.assert_awaited_once()
 
-    async def test_check_once_handles_channel_and_feed_failures(self) -> None:
+    async def test_check_once_reports_channel_polling_and_posting_failures(self) -> None:
         bot = self._build_bot()
         config_a = GuildConfig("guild:7", 7, 100, 200, [MangaEntry("one-piece", "https://mangapill.com/manga/2/one-piece", [])])
         config_b = GuildConfig(
@@ -192,17 +192,29 @@ class BotBehaviourTests(unittest.IsolatedAsyncioTestCase):
             201,
             [MangaEntry("dungeon-crawler-carl", "https://www.webtoons.com/en/fantasy/dungeon-crawler-carl/list?title_no=8177", [])],
         )
-        bot._config_store = SimpleNamespace(list_guild_configs=lambda: [config_a, config_b])
+        config_c = GuildConfig("guild:9", 9, 102, 202, [MangaEntry("sakamoto-days", "https://mangapill.com/manga/1/sakamoto-days", [])])
+        bot._config_store = SimpleNamespace(list_guild_configs=lambda: [config_a, config_b, config_c])
         bot._require_http_session = Mock(return_value=object())
         forum_channel = SimpleNamespace(guild=SimpleNamespace(id=8))
-        bot._get_forum_channel = AsyncMock(side_effect=[RuntimeError("no forum"), forum_channel])
+        bot._get_forum_channel = AsyncMock(side_effect=[RuntimeError("no forum"), forum_channel, forum_channel])
         bot._notify_guild_error = AsyncMock()
-        bot._fetch_feed = AsyncMock(side_effect=[MangaFeed("Kagurabachi", "cover", [Chapter("Chapter 1", "chapter-1")])])
+        bot._fetch_feed = AsyncMock(
+            side_effect=[
+                MangaFeed("Kagurabachi", "cover", [Chapter("Chapter 1", "chapter-1")]),
+                RuntimeError("poll failed"),
+            ]
+        )
         bot._process_feed = AsyncMock(side_effect=RuntimeError("post failed"))
 
         await bot._check_once()
 
-        self.assertEqual(bot._notify_guild_error.await_count, 2)
+        self.assertEqual(bot._notify_guild_error.await_count, 3)
+        calls = bot._notify_guild_error.await_args_list
+        self.assertEqual(calls[0].args[1], "Forum channel error")
+        self.assertEqual(calls[1].args[1], "Manga posting error: dungeon-crawler-carl")
+        self.assertEqual(calls[1].args[2], "Posting failed for manga `dungeon-crawler-carl`: post failed")
+        self.assertEqual(calls[2].args[1], "Manga polling error: sakamoto-days")
+        self.assertEqual(calls[2].args[2], "Polling failed for manga `sakamoto-days`: poll failed")
 
     async def test_get_feed_client_selects_source_from_url(self) -> None:
         bot = self._build_bot()

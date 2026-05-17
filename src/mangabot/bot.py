@@ -157,6 +157,21 @@ class MangaBot(discord.Client):  # pylint: disable=too-many-instance-attributes
                 try:
                     client = self._get_feed_client(manga)
                     feed = await self._fetch_feed(client, manga, feed_cache)
+                except Exception as exc:  # pylint: disable=broad-exception-caught
+                    LOGGER.exception(
+                        "Failed to poll manga '%s' for scope '%s'.",
+                        manga.short_name,
+                        guild_config.scope_key,
+                    )
+                    await self._notify_guild_error(
+                        guild_config,
+                        f"Manga polling error: {manga.short_name}",
+                        f"Polling failed for manga `{manga.short_name}`: {self._format_exception_for_admin(exc)}",
+                        admin_channel_cache=admin_channel_cache,
+                    )
+                    continue
+
+                try:
                     await self._process_feed(
                         client,
                         guild_config.scope_key,
@@ -169,14 +184,14 @@ class MangaBot(discord.Client):  # pylint: disable=too-many-instance-attributes
                     )
                 except Exception as exc:  # pylint: disable=broad-exception-caught
                     LOGGER.exception(
-                        "Failed to process manga '%s' for scope '%s'.",
+                        "Failed to post manga '%s' for scope '%s'.",
                         manga.short_name,
                         guild_config.scope_key,
                     )
                     await self._notify_guild_error(
                         guild_config,
-                        f"Manga processing error: {manga.short_name}",
-                        f"Polling or posting failed for manga `{manga.short_name}`: {exc}",
+                        f"Manga posting error: {manga.short_name}",
+                        f"Posting failed for manga `{manga.short_name}`: {self._format_exception_for_admin(exc)}",
                         admin_channel_cache=admin_channel_cache,
                     )
 
@@ -363,6 +378,11 @@ class MangaBot(discord.Client):  # pylint: disable=too-many-instance-attributes
 
     def _get_feed_client(self, manga: MangaEntry) -> FeedClient:
         return build_feed_client(self._require_http_session(), manga.url)
+
+    @staticmethod
+    def _format_exception_for_admin(exc: Exception) -> str:
+        message = str(exc).strip()
+        return message if message else exc.__class__.__name__
 
     def _collect_unseen_chapters(self, chapters: list[Chapter], last_seen: str) -> list[Chapter]:
         unseen: list[Chapter] = []
