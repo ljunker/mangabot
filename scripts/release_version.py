@@ -184,7 +184,7 @@ if __name__ == "__main__":
             print(exc.stdout, file=sys.stderr, end="")
         if exc.stderr:
             print(exc.stderr, file=sys.stderr, end="")
-        raise SystemExit(exc.returncode)
+        raise SystemExit(exc.returncode) from exc
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from exc

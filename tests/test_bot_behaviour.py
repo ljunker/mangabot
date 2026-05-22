@@ -3,6 +3,7 @@ from __future__ import annotations
 # pylint: disable=protected-access,too-few-public-methods,duplicate-code,consider-using-with
 
 import asyncio
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,7 @@ from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
 import aiohttp
 from discord import app_commands
+from PIL import Image
 
 from mangabot.bot import MangaBot
 from mangabot.config import GuildConfig, MangaEntry
@@ -324,9 +326,11 @@ class BotBehaviourTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_build_image_file_downloads_and_handles_errors(self) -> None:
         bot = self._build_bot()
+        source_image = io.BytesIO()
+        Image.new("RGB", (1200, 900), "red").save(source_image, format="PNG")
         bot._http_session = FakeHTTPSession(
             [
-                FakeDownloadResponse(body=b"image-bytes", headers={"Content-Type": "image/webp"}),
+                FakeDownloadResponse(body=source_image.getvalue(), headers={"Content-Type": "image/png"}),
                 FakeDownloadResponse(error=aiohttp.ClientError("boom")),
             ]
         )
@@ -334,7 +338,11 @@ class BotBehaviourTests(unittest.IsolatedAsyncioTestCase):
         image_file = await bot._build_image_file("https://cdn.example.com/panel.webp", referer_url="https://mangapill.com")
         self.assertIsNotNone(image_file)
         assert image_file is not None
-        self.assertEqual(image_file.filename, "cover.webp")
+        self.assertEqual(image_file.filename, "cover.jpg")
+        with Image.open(image_file.fp) as posted_image:
+            self.assertEqual(posted_image.format, "JPEG")
+            self.assertLessEqual(posted_image.width, 500)
+            self.assertLessEqual(posted_image.height, 500)
 
         missing_file = await bot._build_image_file("https://cdn.example.com/panel.webp", referer_url="https://mangapill.com")
         self.assertIsNone(missing_file)
@@ -463,8 +471,6 @@ class BotBehaviourTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(bot.get_connected_guild_ids(), {1, 2})
         self.assertEqual(bot._build_thread_name("one-piece", "Chapter 1176", is_test=True), "TEST | one-piece - Chapter 1176")
         self.assertEqual(bot._collect_unseen_chapters([Chapter("A", "a"), Chapter("B", "b")], "missing")[0].url, "a")
-        self.assertEqual(bot._guess_cover_extension("https://example.com/file.png", ""), ".png")
-        self.assertEqual(bot._guess_cover_extension("https://example.com/file", "image/webp"), ".webp")
 
         forum_channel = SimpleNamespace(
             available_tags=[FakeForumTag(1, "News"), FakeForumTag(2, "Spoilers")],

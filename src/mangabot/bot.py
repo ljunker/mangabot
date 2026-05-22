@@ -6,11 +6,11 @@ import io
 import logging
 from datetime import UTC, datetime
 from typing import cast
-from urllib.parse import urlparse
 
 import aiohttp
 import discord
 from discord import app_commands
+from PIL import Image, UnidentifiedImageError
 
 from .bot_commands import register_app_commands
 from .command_rights import normalize_managed_command_name
@@ -23,6 +23,8 @@ from .state import StateStore
 from .web import WebInterface
 
 LOGGER = logging.getLogger("mangabot")
+POST_IMAGE_MAX_SIZE = (500, 500)
+POST_IMAGE_JPEG_QUALITY = 80
 
 
 class MangaBot(discord.Client):  # pylint: disable=too-many-instance-attributes
@@ -505,7 +507,6 @@ class MangaBot(discord.Client):  # pylint: disable=too-many-instance-attributes
             ) as response:
                 response.raise_for_status()
                 payload = await response.read()
-                content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             LOGGER.exception("Failed to download post image from %s.", image_url)
             return None
@@ -513,24 +514,34 @@ class MangaBot(discord.Client):  # pylint: disable=too-many-instance-attributes
         if not payload:
             return None
 
-        filename = f"cover{self._guess_cover_extension(image_url, content_type)}"
-        return discord.File(io.BytesIO(payload), filename=filename)
+        compressed_payload = self._compress_post_image(payload, image_url)
+        if compressed_payload is None:
+            return None
+        return discord.File(io.BytesIO(compressed_payload), filename="cover.jpg")
 
-    def _guess_cover_extension(self, cover_image_url: str, content_type: str) -> str:
-        content_type_extensions = {
-            "image/jpeg": ".jpg",
-            "image/png": ".png",
-            "image/webp": ".webp",
-            "image/gif": ".gif",
-        }
-        if content_type in content_type_extensions:
-            return content_type_extensions[content_type]
+    def _compress_post_image(self, payload: bytes, image_url: str) -> bytes | None:
+        try:
+            with Image.open(io.BytesIO(payload)) as image:
+                image.thumbnail(POST_IMAGE_MAX_SIZE, Image.Resampling.LANCZOS)
+                compressed = io.BytesIO()
+                self._prepare_jpeg_image(image).save(
+                    compressed,
+                    format="JPEG",
+                    quality=POST_IMAGE_JPEG_QUALITY,
+                    optimize=True,
+                )
+        except (OSError, UnidentifiedImageError, ValueError):
+            LOGGER.exception("Failed to compress post image from %s.", image_url)
+            return None
 
-        path = urlparse(cover_image_url).path.lower()
-        for extension in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
-            if path.endswith(extension):
-                return extension
-        return ".img"
+        return compressed.getvalue()
+
+    @staticmethod
+    def _prepare_jpeg_image(image: Image.Image) -> Image.Image:
+        rgba_image = image.convert("RGBA")
+        jpeg_image = Image.new("RGB", rgba_image.size, "white")
+        jpeg_image.paste(rgba_image, mask=rgba_image.getchannel("A"))
+        return jpeg_image
 
     async def _get_admin_channel(
         self,
