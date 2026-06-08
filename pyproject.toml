@@ -5,7 +5,7 @@ description = "Discord bot that announces new Manga chapters from Mangapill foru
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "aiohttp>=3.11.13,<4.0.0",
+    "aiohttp>=3.14.1,<4.0.0",
     "beautifulsoup4>=4.13.3,<5.0.0",
     "discord.py>=2.5.2,<3.0.0",
     "pillow>=11.0.0,<13.0.0",
